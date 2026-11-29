@@ -1,0 +1,20 @@
+name = "alex-ai-gemini-backend"
+main = "src/index.js"
+compatibility_date = "2026-11-18"
+workers_dev = true
+
+[[ratelimits]]
+name = "AI_IP_LIMITER"
+namespace_id = "286501"
+
+  [ratelimits.simple]
+  limit = 60
+  period = 60
+
+[[ratelimits]]
+name = "AI_USER_LIMITER"
+namespace_id = "286502"
+
+  [ratelimits.simple]
+  limit = 12
+  period = 60

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_control_accessibility_description">Allows Alex to read visible labels and perform explicit app-control commands. Messages are not sent without your confirmation.</string>
+    <string name="voice_initializing">VOICE: Initializing</string>
+</resources>
