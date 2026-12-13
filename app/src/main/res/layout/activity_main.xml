@@ -67,6 +67,20 @@
                 android:textColor="#D7E4F3"
                 android:textSize="12sp" />
         </LinearLayout>
+
+        <Button
+            android:id="@+id/settings_button"
+            android:layout_width="76dp"
+            android:layout_height="32dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_status"
+            android:contentDescription="Open Alex settings"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            android:text="Settings"
+            android:textColor="#42BFFF"
+            android:textSize="11sp" />
     </LinearLayout>
 
     <TextView
@@ -179,7 +193,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="1dp"
             android:letterSpacing="0.16"
-            android:text="Say “Hey Alex” or tap to speak"
+            android:text="Say “Hey Alex” or “Hello Alex” to start talking"
             android:textColor="#8298B4"
             android:textSize="10sp" />
     </LinearLayout>

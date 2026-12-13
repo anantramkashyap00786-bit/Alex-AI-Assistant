@@ -24,6 +24,7 @@ import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.os.SystemClock;
 import android.speech.RecognizerIntent;
 import android.speech.RecognitionListener;
 import android.speech.SpeechRecognizer;
@@ -63,10 +64,15 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Calendar;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -78,7 +84,12 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     private static final int WAKE_WORD_NOTIFICATION_REQUEST = 105;
     private static final int CONTACTS_PERMISSION_REQUEST = 101;
     private static final int CAMERA_PERMISSION_REQUEST = 102;
+    private static final int CALL_PHONE_PERMISSION_REQUEST = 103;
+    private static final int NAVIGATION_NONE = 0;
+    private static final int NAVIGATION_BACK = 1;
+    private static final int NAVIGATION_HOME = 2;
     private static final int MAX_CONTEXT_MESSAGES = 12;
+    private static final int MAX_STORED_MESSAGES = 200;
     private static final String LANGUAGE_PREFERENCES = "assistant_language";
     private static final String CHAT_PREFERENCES = "assistant_chat_history";
     private static final String CHAT_HISTORY_KEY = "messages";
@@ -88,7 +99,12 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     private static final String LANGUAGE_ENGLISH = "english";
     private static final String LANGUAGE_HINGLISH = "hinglish";
     private static final String AI_MODE_PREFERENCES = "assistant_ai_mode";
-    private static final String AI_MODE_ONLINE = "online";
+    private static final String VOICE_PREFERENCES = "assistant_voice";
+    private static final String VOICE_REPLIES_KEY = "voice_replies_enabled";
+    private static final String VOLUME_PREFERENCES = "assistant_volume";
+    private static final String LAST_MEDIA_VOLUME_KEY = "last_media_volume";
+    private static final String MAPS_PREFERENCES = "assistant_maps";
+    private static final String HOME_ADDRESS_KEY = "home_address";
     private static final String ALWAYS_LISTENING_KEY = "always_listening";
     private static final String ONLINE_SPEECH_CONSENT_KEY = "online_speech_consent";
     private static final Set<String> HINDI_WORDS = new HashSet<>(Arrays.asList(
@@ -116,6 +132,7 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     private View statusDot;
     private SoundWaveView soundWave;
     private VoiceOrbView listenButton;
+    private Button settingsButton;
     private Button wakeWordButton;
     private CompoundButton alwaysListeningSwitch;
     private SpeechRecognizer recognizer;
@@ -147,6 +164,12 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     private volatile int activeSpeechAudioFormat = AudioFormat.ENCODING_PCM_16BIT;
     private String pendingContactName;
     private String pendingMessageBody;
+    private String pendingConfirmedCallNumber;
+    private String pendingConfirmedCallName;
+    private String pendingCallConfirmationNumber;
+    private String pendingCallConfirmationName;
+    private long pendingCallConfirmationTime;
+    private AlertDialog pendingCallDialog;
     private boolean pendingContactActionIsCall;
     private boolean pendingContactActionIsSearch;
     private boolean pendingTorchState;
@@ -158,6 +181,8 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     private volatile boolean activityVisible;
     private boolean conversationListeningSuspended;
     private boolean pendingListeningStart;
+    private boolean pendingManualListeningStart;
+    private int pendingNavigationAction;
     private final ConnectivityManager.NetworkCallback networkCallback =
         new ConnectivityManager.NetworkCallback() {
             @Override
@@ -225,50 +250,28 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         }
         currentResponseLanguage = responseLanguageForMode();
         restoreChatHistory();
-        if (!BuildConfig.ALEX_AI_BACKEND_URL.trim().isEmpty()) {
-            if (BuildConfig.ALEX_AI_FIREBASE_API_KEY.trim().isEmpty()
-                    || BuildConfig.ALEX_AI_FIREBASE_APP_ID.trim().isEmpty()
-                    || BuildConfig.ALEX_AI_FIREBASE_PROJECT_ID.trim().isEmpty()) {
-                remoteAiConfigurationError =
-                    "Firebase configuration is missing. Set "
-                        + "alexAiFirebaseApiKey, alexAiFirebaseAppId, and "
-                        + "alexAiFirebaseProjectId in your user-level Gradle "
-                        + "properties, then rebuild.";
-            } else {
-                try {
-                    FirebaseApp firebaseApp = FirebaseApp.initializeApp(this);
-                    if (firebaseApp == null) {
-                        throw new IllegalStateException(
-                            "Firebase could not initialize with the provided "
-                                + "configuration."
-                        );
-                    }
-                    if (!BuildConfig.ALEX_AI_FIREBASE_API_KEY.equals(
-                                firebaseApp.getOptions().getApiKey())
-                            || !BuildConfig.ALEX_AI_FIREBASE_APP_ID.equals(
-                                firebaseApp.getOptions().getApplicationId())
-                            || !BuildConfig.ALEX_AI_FIREBASE_PROJECT_ID.equals(
-                                firebaseApp.getOptions().getProjectId())) {
-                        throw new IllegalStateException(
-                            "Firebase Gradle properties do not match "
-                                + "app/google-services.json."
-                        );
-                    }
-                    remoteAiProvider = new RemoteAiProvider(
-                        BuildConfig.ALEX_AI_BACKEND_URL,
-                        FirebaseAuth.getInstance(firebaseApp)
-                    );
-                } catch (IllegalArgumentException | IllegalStateException exception) {
-                    remoteAiConfigurationError = exception.getMessage();
-                    Log.e(
-                        "MainActivity",
-                        "Online AI authentication configuration is invalid.",
-                        exception
-                    );
-                }
+        try {
+            FirebaseApp firebaseApp = FirebaseApp.initializeApp(this);
+            if (firebaseApp == null) {
+                throw new IllegalStateException(
+                    "Firebase could not initialize from google-services.json."
+                );
             }
+            remoteAiProvider = new RemoteAiProvider(
+                BuildConfig.ALEX_AI_BACKEND_URL,
+                FirebaseAuth.getInstance(firebaseApp)
+            );
+        } catch (IllegalArgumentException | IllegalStateException exception) {
+            remoteAiConfigurationError = exception.getMessage();
+            Log.e(
+                "MainActivity",
+                "Online AI authentication configuration is invalid.",
+                exception
+            );
         }
         wakeWordModelManager = new WakeWordModelManager(this);
+        settingsButton = findViewById(R.id.settings_button);
+        settingsButton.setOnClickListener(v -> showSettingsDialog());
         wakeWordButton = findViewById(R.id.wake_word_button);
         wakeWordButton.setOnClickListener(v -> onWakeWordButtonClicked());
         alwaysListeningSwitch.setChecked(getSharedPreferences(
@@ -365,6 +368,10 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                         public void onError(String utteranceId) {
                             runOnUiThread(() -> {
                                 if (utteranceId.equals(activeUtteranceId)) {
+                                    Log.e(
+                                        "MainActivity",
+                                        "Text-to-speech utterance failed."
+                                    );
                                     failSpeechUtterance();
                                 }
                             });
@@ -406,12 +413,9 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     }
 
     private void activateSelectedAiMode() {
-        if (remoteAiProvider != null && hasValidatedInternet()) {
-            aiProvider = remoteAiProvider;
-            updateAiState();
-            return;
-        }
-        aiProvider = null;
+        aiProvider = remoteAiProvider != null && hasValidatedInternet()
+            ? remoteAiProvider
+            : null;
         updateAiState();
     }
 
@@ -433,6 +437,334 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         updateWakeWordUi();
     }
 
+    private void showSettingsDialog() {
+        String[] sections = {
+            "Search History",
+            "Clear History",
+            "Voice Settings",
+            "Language",
+            "AI Mode",
+            "Home Address",
+            "Permissions",
+            "About Alex"
+        };
+        new AlertDialog.Builder(this)
+            .setTitle("Settings")
+            .setItems(sections, (dialog, which) -> {
+                switch (which) {
+                    case 0:
+                        showHistorySearchDialog();
+                        break;
+                    case 1:
+                        confirmClearHistory();
+                        break;
+                    case 2:
+                        showVoiceSettingsDialog();
+                        break;
+                    case 3:
+                        showLanguageDialog();
+                        break;
+                    case 4:
+                        showAiModeDialog();
+                        break;
+                    case 5:
+                        showHomeAddressDialog();
+                        break;
+                    case 6:
+                        showPermissionsDialog();
+                        break;
+                    case 7:
+                        showAboutDialog();
+                        break;
+                    default:
+                        break;
+                }
+            })
+            .show();
+    }
+
+    private void showHomeAddressDialog() {
+        EditText addressInput = new EditText(this);
+        addressInput.setSingleLine(true);
+        addressInput.setHint("Enter your home address");
+        addressInput.setText(getSavedHomeAddress());
+        int padding = dp(20);
+        addressInput.setPadding(padding, padding, padding, padding);
+        new AlertDialog.Builder(this)
+            .setTitle("Home Address")
+            .setMessage(
+                "Alex uses this only when you explicitly ask to navigate home."
+            )
+            .setView(addressInput)
+            .setPositiveButton("Save", (dialog, which) -> {
+                String address = addressInput.getText().toString().trim();
+                if (address.isEmpty()) {
+                    Toast.makeText(
+                        this,
+                        "Enter an address, or use Clear to remove the saved address.",
+                        Toast.LENGTH_LONG
+                    ).show();
+                    return;
+                }
+                getSharedPreferences(MAPS_PREFERENCES, MODE_PRIVATE)
+                    .edit()
+                    .putString(HOME_ADDRESS_KEY, address)
+                    .apply();
+                Toast.makeText(this, "Home address saved.", Toast.LENGTH_SHORT)
+                    .show();
+            })
+            .setNeutralButton("Clear", (dialog, which) -> {
+                getSharedPreferences(MAPS_PREFERENCES, MODE_PRIVATE)
+                    .edit()
+                    .remove(HOME_ADDRESS_KEY)
+                    .apply();
+                Toast.makeText(this, "Home address cleared.", Toast.LENGTH_SHORT)
+                    .show();
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    private String getSavedHomeAddress() {
+        return getSharedPreferences(MAPS_PREFERENCES, MODE_PRIVATE)
+            .getString(HOME_ADDRESS_KEY, "")
+            .trim();
+    }
+
+    private void showHistorySearchDialog() {
+        EditText queryInput = new EditText(this);
+        queryInput.setSingleLine(true);
+        queryInput.setHint("Search saved conversations");
+        int padding = dp(20);
+        queryInput.setPadding(padding, padding, padding, padding);
+        new AlertDialog.Builder(this)
+            .setTitle("Search History")
+            .setView(queryInput)
+            .setPositiveButton("Search", (dialog, which) ->
+                showHistorySearchResults(queryInput.getText().toString().trim()))
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    private void showHistorySearchResults(String query) {
+        if (query.isEmpty()) {
+            Toast.makeText(this, "Enter a word or phrase to search.", Toast.LENGTH_SHORT)
+                .show();
+            return;
+        }
+        String normalizedQuery = query.toLowerCase(Locale.ROOT);
+        StringBuilder matches = new StringBuilder();
+        int matchCount = 0;
+        for (ConversationMessage message : conversation) {
+            String content = message.getContent();
+            if (!content.toLowerCase(Locale.ROOT).contains(normalizedQuery)) {
+                continue;
+            }
+            if (matchCount > 0) {
+                matches.append("\n\n");
+            }
+            matches.append("user".equals(message.getRole()) ? "You: " : "Alex: ")
+                .append(content);
+            matchCount++;
+        }
+        if (matchCount == 0) {
+            matches.append("No saved messages matched “")
+                .append(query)
+                .append("”.");
+        }
+        TextView results = new TextView(this);
+        results.setText(matches.toString());
+        results.setTextColor(Color.rgb(226, 236, 249));
+        results.setTextSize(15);
+        results.setPadding(dp(20), dp(12), dp(20), dp(12));
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.addView(results);
+        new AlertDialog.Builder(this)
+            .setTitle(matchCount == 0
+                ? "No matches"
+                : "History matches (" + matchCount + ")")
+            .setView(scrollView)
+            .setPositiveButton("Close", null)
+            .show();
+    }
+
+    private void confirmClearHistory() {
+        new AlertDialog.Builder(this)
+            .setTitle("Clear History")
+            .setMessage("Delete all saved conversation messages?")
+            .setPositiveButton("Clear", (dialog, which) -> {
+                conversation.clear();
+                chatContainer.removeAllViews();
+                TextView emptyState = createMessageBubble(
+                    "Ask me anything or type a message to get started.",
+                    false
+                );
+                chatContainer.addView(
+                    emptyState,
+                    createMessageLayoutParams(false)
+                );
+                saveChatHistory();
+                Toast.makeText(this, "Conversation history cleared.", Toast.LENGTH_SHORT)
+                    .show();
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    private void showVoiceSettingsDialog() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(8), dp(20), dp(8));
+
+        android.widget.Switch voiceRepliesSwitch =
+            new android.widget.Switch(this);
+        voiceRepliesSwitch.setText("Speak replies aloud");
+        voiceRepliesSwitch.setTextColor(Color.rgb(226, 236, 249));
+        voiceRepliesSwitch.setChecked(getSharedPreferences(
+            VOICE_PREFERENCES,
+            MODE_PRIVATE
+        ).getBoolean(VOICE_REPLIES_KEY, true));
+        voiceRepliesSwitch.setOnCheckedChangeListener((button, enabled) ->
+            getSharedPreferences(VOICE_PREFERENCES, MODE_PRIVATE)
+                .edit()
+                .putBoolean(VOICE_REPLIES_KEY, enabled)
+                .apply());
+        content.addView(voiceRepliesSwitch);
+
+        TextView language = new TextView(this);
+        language.setText("Language: " + languageDisplayName(selectedLanguage));
+        language.setTextColor(Color.rgb(182, 199, 219));
+        language.setTextSize(14);
+        language.setPadding(0, dp(16), 0, dp(8));
+        content.addView(language);
+
+        new AlertDialog.Builder(this)
+            .setTitle("Voice Settings")
+            .setView(content)
+            .setNeutralButton("Change language", (dialog, which) ->
+                showLanguageDialog())
+            .setPositiveButton("Done", null)
+            .show();
+    }
+
+    private void showLanguageDialog() {
+        String[] languageNames = {
+            "Automatic",
+            "English",
+            "Hindi",
+            "Hinglish"
+        };
+        String[] languageValues = {
+            LANGUAGE_AUTO,
+            LANGUAGE_ENGLISH,
+            LANGUAGE_HINDI,
+            LANGUAGE_HINGLISH
+        };
+        int selectedIndex = Arrays.asList(languageValues)
+            .indexOf(selectedLanguage);
+        new AlertDialog.Builder(this)
+            .setTitle("Language")
+            .setSingleChoiceItems(languageNames, selectedIndex, (dialog, which) -> {
+                selectedLanguage = languageValues[which];
+                getSharedPreferences(LANGUAGE_PREFERENCES, MODE_PRIVATE)
+                    .edit()
+                    .putString(LANGUAGE_MODE_KEY, selectedLanguage)
+                    .apply();
+                currentResponseLanguage = responseLanguageForMode();
+                dialog.dismiss();
+                Toast.makeText(
+                    this,
+                    "Language set to " + languageNames[which] + ".",
+                    Toast.LENGTH_SHORT
+                ).show();
+            })
+            .setNegativeButton("Close", null)
+            .show();
+    }
+
+    private String languageDisplayName(String language) {
+        if (LANGUAGE_ENGLISH.equals(language)) {
+            return "English";
+        }
+        if (LANGUAGE_HINDI.equals(language)) {
+            return "Hindi";
+        }
+        if (LANGUAGE_HINGLISH.equals(language)) {
+            return "Hinglish";
+        }
+        return "Automatic";
+    }
+
+    private void showAiModeDialog() {
+        new AlertDialog.Builder(this)
+            .setTitle("AI Mode")
+            .setMessage(
+                "Alex uses the configured online Gemini backend. "
+                    + "Chat requires an internet connection."
+            )
+            .setPositiveButton("Done", null)
+            .show();
+    }
+
+    private void showPermissionsDialog() {
+        String microphone = checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED
+            ? "Allowed"
+            : "Not allowed";
+        String contacts = checkSelfPermission(Manifest.permission.READ_CONTACTS)
+                == PackageManager.PERMISSION_GRANTED
+            ? "Allowed"
+            : "Not allowed";
+        String notifications = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    == PackageManager.PERMISSION_GRANTED
+            ? "Allowed"
+            : "Not allowed";
+        String message = "Microphone: " + microphone
+            + "\nContacts (for calls): " + contacts
+            + "\nPhone (to place confirmed calls): "
+            + (checkSelfPermission(Manifest.permission.CALL_PHONE)
+                    == PackageManager.PERMISSION_GRANTED
+                ? "Allowed"
+                : "Not allowed")
+            + "\nNotifications (for background wake): " + notifications
+            + "\n\nAlex only uses these permissions for the features you request.";
+        new AlertDialog.Builder(this)
+            .setTitle("Permissions")
+            .setMessage(message)
+            .setPositiveButton("App permission settings", (dialog, which) -> {
+                Intent intent = new Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName())
+                );
+                try {
+                    startActivity(intent);
+                } catch (ActivityNotFoundException | SecurityException exception) {
+                    Toast.makeText(
+                        this,
+                        "Could not open permission settings: "
+                            + exception.getMessage(),
+                        Toast.LENGTH_LONG
+                    ).show();
+                }
+            })
+            .setNegativeButton("Close", null)
+            .show();
+    }
+
+    private void showAboutDialog() {
+        new AlertDialog.Builder(this)
+            .setTitle("About Alex")
+            .setMessage(
+                "Assistant Name: Alex\n"
+                    + "Designed by: Anant\n"
+                    + "Owner: Anant\n"
+                    + "Designed on: 20 November 2026"
+            )
+            .setPositiveButton("Close", null)
+            .show();
+    }
+
     private void refreshNetworkState() {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
@@ -445,13 +777,7 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                 remoteAiFailed = false;
                 activateSelectedAiMode();
                 if (!available) {
-                    setAlwaysListeningEnabled(false);
                     updateStatus("Offline");
-                    Toast.makeText(
-                        MainActivity.this,
-                        "Offline / Not connected. Internet or backend access is unavailable.",
-                        Toast.LENGTH_SHORT
-                    ).show();
                 }
             }
         });
@@ -517,16 +843,6 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             .putBoolean(ALWAYS_LISTENING_KEY, enabled)
             .apply();
         if (enabled) {
-            if (!isOnlineAiAvailable()) {
-                setAlwaysListeningEnabled(false);
-                updateStatus("Offline");
-                Toast.makeText(
-                    this,
-                    "Always Listening is unavailable while Offline / Not connected.",
-                    Toast.LENGTH_LONG
-                ).show();
-                return;
-            }
             conversationListeningSuspended = false;
             if (wakeWordModelManager.getModelDirectoryIfPresent() == null) {
                 showWakeWordSetupDialog();
@@ -770,23 +1086,13 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         if (wakeWordButton == null || wakeWordStatusLabel == null) {
             return;
         }
-        if (!isOnlineAiAvailable()) {
-            WakeWordService.stop(this);
-            wakeWordStatusLabel.setText("Wake word inactive • Offline / Not connected");
-            wakeWordButton.setText("ENABLE WAKE");
-            if (alwaysListeningSwitch != null
-                    && alwaysListeningSwitch.isChecked()) {
-                alwaysListeningSwitch.setChecked(false);
-            }
-            return;
-        }
         boolean listening = WakeWordService.isRunning();
         if (listening) {
             wakeWordStatusLabel.setText("Wake-word standby • on-device");
             wakeWordButton.setText("TURN OFF");
         } else if (wakeWordModelManager != null
                 && wakeWordModelManager.getModelDirectoryIfPresent() != null) {
-            wakeWordStatusLabel.setText("Wake word ready • Alex / Hey Alex");
+            wakeWordStatusLabel.setText("Wake word ready • Hello Alex");
             wakeWordButton.setText("ENABLE WAKE");
         } else {
             wakeWordStatusLabel.setText("Wake word model not installed");
@@ -883,7 +1189,8 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     private boolean canProcessCommandInBackground(String command) {
         String normalized = normalizeCommand(command);
         if (containsAny(normalized, "stop listening", "pause listening",
-                "start listening", "resume listening")) {
+                "start listening", "resume listening", "go back",
+                "go home", "home screen", "wapas jao")) {
             return true;
         }
         return !containsAny(normalized,
@@ -925,6 +1232,9 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             command,
             detectedLanguage
         );
+        if (isAccessibilityVoiceCommand(command, forceAccessibilityCommand)) {
+            logCommandReceived(command, "voice");
+        }
         if (handleAccessibilityVoiceCommand(
                 command,
                 forceAccessibilityCommand)) {
@@ -941,11 +1251,21 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                 forceAccessibilityCommand)) {
             return false;
         }
+        PhoneControlParser.CommandKind commandKind =
+            PhoneControlParser.classifyCommand(normalizeCommand(command));
+        if (commandKind != PhoneControlParser.CommandKind.UNKNOWN) {
+            logCommandEvent("COMMAND_MATCHED", commandKind, null);
+            logCommandEvent("ACTION_STARTED", commandKind, null);
+        }
         if (!isAccessibilityServiceEnabled()) {
+            logCommandEvent("ACTION_FAILED", commandKind,
+                "Accessibility service is not enabled");
             showAccessibilitySetupDialog();
             return true;
         }
         if (!AppControlAccessibilityService.isConnected()) {
+            logCommandEvent("ACTION_FAILED", commandKind,
+                "Accessibility service is not connected");
             replyAndSpeak(
                 "Alex app control is enabled but not connected. Reopen Accessibility settings and try again."
             );
@@ -988,6 +1308,7 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                 "read screen", "screen par kya hai")) {
             result = AppControlAccessibilityService.readVisibleText();
             if (result.success) {
+                logCommandEvent("ACTION_SUCCESS", commandKind, null);
                 updateStatus("Speaking");
                 speakReply(result.message);
                 return true;
@@ -998,11 +1319,19 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         } else if (containsAny(normalizeCommand(command),
                 "scroll up", "upar scroll")) {
             result = AppControlAccessibilityService.scroll(false);
+        } else if (containsAny(normalizeCommand(command),
+                "go home", "home screen")) {
+            result = AppControlAccessibilityService.goHome();
         } else if (containsAny(normalizeCommand(command), "go back", "back")) {
             result = AppControlAccessibilityService.goBack();
         } else {
             result = AppControlAccessibilityService.requestSendConfirmation(this);
         }
+        logCommandEvent(
+            result.success ? "ACTION_SUCCESS" : "ACTION_FAILED",
+            commandKind,
+            result.success ? null : "Accessibility action was rejected"
+        );
         replyAndSpeak(result.message);
         return true;
     }
@@ -1026,7 +1355,7 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                 "what is on screen", "what's on screen", "read the screen",
                 "read screen", "screen par kya hai", "scroll down",
                 "neeche scroll", "scroll up", "upar scroll", "go back",
-                "send it", "send that", "send this")
+                "go home", "home screen", "send it", "send that", "send this")
             || "back".equals(normalized);
     }
 
@@ -1083,8 +1412,7 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     }
 
     private void startWakeWordServiceIfAllowed() {
-        if (!isOnlineAiAvailable()
-                || !isAlwaysListeningEnabled()
+        if (!isAlwaysListeningEnabled()
                 || WakeWordService.isRunning()
                 || checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                     != PackageManager.PERMISSION_GRANTED) {
@@ -1186,15 +1514,6 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
 
     private void startListening() {
         if (isRecognitionInProgress || pendingListeningStart || !activityVisible) {
-            return;
-        }
-        if (!isOnlineAiAvailable()) {
-            updateStatus("Offline");
-            setAlwaysListeningEnabled(false);
-            replyAndSpeak(localizeReply(
-                "Offline / Not connected. Voice chat is unavailable until internet and the AI backend are available.",
-                currentResponseLanguage
-            ));
             return;
         }
         if (WakeWordService.isRunning()) {
@@ -1312,7 +1631,11 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                     addMessage(question, true);
                     updateStatus("Processing");
                     String resultLanguage =
-                        results.getString(SpeechRecognizer.DETECTED_LANGUAGE);
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                            ? results.getString(
+                                SpeechRecognizer.DETECTED_LANGUAGE
+                            )
+                            : null;
                     handleCommand(
                         question,
                         resultLanguage == null ? detectedSpeechLocale : resultLanguage
@@ -1331,6 +1654,10 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                 if (!isCurrentRecognition(generation)) {
                     return;
                 }
+                Log.w(
+                    "AlexVoiceCommands",
+                    "Speech recognition failed with code " + error
+                );
                 isRecognitionInProgress = false;
                 recognitionGeneration++;
                 setListening(false);
@@ -1400,6 +1727,8 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             @Override
             public void onLanguageDetection(Bundle results) {
                 if (!isCurrentRecognition(generation)
+                        || Build.VERSION.SDK_INT
+                            < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
                         || !LANGUAGE_AUTO.equals(selectedLanguage)) {
                     return;
                 }
@@ -1423,6 +1752,10 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         intent.putExtra(
             RecognizerIntent.EXTRA_LANGUAGE_MODEL,
             RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+        );
+        intent.putExtra(
+            RecognizerIntent.EXTRA_PREFER_OFFLINE,
+            false
         );
         String recognitionLanguage = recognitionLocaleForMode();
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, recognitionLanguage);
@@ -1474,6 +1807,8 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             String command,
             String detectedLanguage,
             boolean voiceAuthorized) {
+        pendingNavigationAction = NAVIGATION_NONE;
+        logCommandReceived(command, voiceAuthorized ? "voice" : "typed");
         if (!voiceAuthorized && isExternalAppActionRequest(command)) {
             replyAndSpeak(
                 "For safety, I only open or control apps after a clear voice "
@@ -1482,16 +1817,6 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             return;
         }
         int generation = ++responseGeneration;
-        if (!isOnlineAiAvailable()) {
-            updateStatus("Offline");
-            showResponseError(
-                generation,
-                "Offline / Not connected. Internet or the configured AI backend is unavailable.",
-                currentResponseLanguage
-            );
-            setAlwaysListeningEnabled(false);
-            return;
-        }
         if (aiProvider != null) {
             aiProvider.cancelCurrent();
         }
@@ -1510,17 +1835,59 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             );
         }
         String cmd = normalizeCommand(command);
-        if (containsAny(cmd, "stop listening", "pause listening")) {
+        PhoneControlParser.IdentityQuestion identityQuestion =
+            PhoneControlParser.classifyIdentityQuestion(command);
+        if (identityQuestion != PhoneControlParser.IdentityQuestion.NONE) {
+            logCommandEvent("COMMAND_MATCHED", null, "IDENTITY_QUERY");
+            String reply;
+            if (identityQuestion == PhoneControlParser.IdentityQuestion.OWNER) {
+                reply = LANGUAGE_HINDI.equals(currentResponseLanguage)
+                    ? "Mere owner Anant hain."
+                    : "Anant is my owner.";
+            } else {
+                reply = LANGUAGE_HINDI.equals(currentResponseLanguage)
+                    ? "Anant ne mujhe 20 November 2026 ko banaya hai."
+                    : "Anant made me on 20 November 2026.";
+            }
+            replyAndSpeak(reply);
+            return;
+        }
+        PhoneControlParser.CommandKind commandKind =
+            PhoneControlParser.classifyCommand(cmd);
+        if (commandKind != PhoneControlParser.CommandKind.UNKNOWN) {
+            logCommandEvent("ACTION_STARTED", commandKind, null);
+        } else if (handleFlashlightCommandRequested(cmd)) {
+            logCommandEvent("COMMAND_MATCHED", null, "FLASHLIGHT");
+            logCommandEvent("ACTION_STARTED", null, "FLASHLIGHT");
+        }
+        if (handlePendingCallConfirmation(cmd)) {
+            return;
+        }
+        if (containsAny(cmd, "stop listening")) {
+            setAlwaysListeningEnabled(false);
+            conversationListeningSuspended = false;
+            String reply =
+                "I stopped microphone listening. Tap the microphone or turn "
+                    + "wake-word listening on when you want me to listen again.";
+            logActionOutcome(commandKind, reply);
+            replyAndSpeak(reply);
+            return;
+        }
+        if (containsAny(cmd, "pause listening")) {
             conversationListeningSuspended = true;
             cancelRecognition();
-            replyAndSpeak(
-                "I will pause the conversation. Say “Alex” again to continue."
-            );
+            String reply =
+                "I will pause the conversation. Say “Alex” again to continue.";
+            logActionOutcome(commandKind, reply);
+            replyAndSpeak(reply);
             return;
         }
         if (containsAny(cmd, "start listening", "resume listening")) {
             conversationListeningSuspended = false;
-            replyAndSpeak("I'm listening. What would you like?");
+            pendingManualListeningStart = !isAlwaysListeningEnabled();
+            String reply = "I'm listening. What would you like?";
+            logActionOutcome(commandKind, reply);
+            replyAndSpeak(reply);
             return;
         }
         if (handleContactCommand(command, cmd)) {
@@ -1532,13 +1899,93 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
 
         String reply = handleOfflineCommand(command, cmd);
         if (reply == null) {
+            if (commandKind != PhoneControlParser.CommandKind.UNKNOWN) {
+                logCommandEvent("ACTION_FAILED", commandKind,
+                    "recognized command has no available handler");
+                replyAndSpeak(
+                    "I recognized that device command, but couldn't complete it. "
+                        + "Please check permissions and try again."
+                );
+                return;
+            }
             requestAiResponse(generation);
             return;
         }
 
+        if (commandKind != PhoneControlParser.CommandKind.UNKNOWN) {
+            logActionOutcome(commandKind, reply);
+        }
         reply = localizeReply(reply, currentResponseLanguage);
         addMessage(reply, false);
         speakReply(reply);
+    }
+
+    private void logCommandReceived(String command, String source) {
+        PhoneControlParser.CommandKind kind =
+            PhoneControlParser.classifyCommand(normalizeCommand(command));
+        Log.i(
+            "AlexVoiceCommands",
+            "COMMAND_RECEIVED source=" + source + " kind=" + kind
+        );
+        if (kind != PhoneControlParser.CommandKind.UNKNOWN) {
+            logCommandEvent("COMMAND_MATCHED", kind, null);
+        }
+    }
+
+    private void logCommandEvent(
+            String event, PhoneControlParser.CommandKind kind, String detail) {
+        StringBuilder message = new StringBuilder(event);
+        if (kind != null) {
+            message.append(" kind=").append(kind);
+        }
+        if (detail != null && !detail.trim().isEmpty()) {
+            message.append(" detail=").append(detail);
+        }
+        Log.i("AlexVoiceCommands", message.toString());
+    }
+
+    private void logActionOutcome(
+            PhoneControlParser.CommandKind kind, String response) {
+        if ((kind == PhoneControlParser.CommandKind.GO_BACK
+                || kind == PhoneControlParser.CommandKind.GO_HOME)
+                && response != null
+                && response.startsWith("Going ")) {
+            return;
+        }
+        String normalized = response == null
+            ? ""
+            : response.trim().toLowerCase(Locale.ROOT);
+        boolean failed = normalized.isEmpty()
+            || normalized.startsWith("i couldn't")
+            || normalized.startsWith("i could not")
+            || normalized.startsWith("that action isn't available")
+            || normalized.startsWith("android couldn't")
+            || normalized.startsWith("android denied")
+            || normalized.startsWith("android could not")
+            || normalized.startsWith("please choose")
+            || normalized.startsWith("what time")
+            || normalized.startsWith("what date")
+            || normalized.startsWith("what should")
+            || normalized.startsWith("should i")
+            || normalized.startsWith("where would")
+            || normalized.startsWith("which app")
+            || normalized.startsWith("who would")
+            || normalized.startsWith("who should")
+            || normalized.startsWith("i don't have a saved")
+            || normalized.contains("isn't installed")
+            || normalized.contains("not available")
+            || normalized.contains("unavailable")
+            || normalized.contains("not applied")
+            || normalized.startsWith("alex.ai upi");
+        logCommandEvent(
+            failed ? "ACTION_FAILED" : "ACTION_SUCCESS",
+            kind,
+            failed ? "the requested action was not accepted" : null
+        );
+    }
+
+    private boolean handleFlashlightCommandRequested(String command) {
+        return containsAny(command, "flashlight", "flash light", "torch");
     }
 
     private boolean isExternalAppActionRequest(String command) {
@@ -1579,8 +2026,78 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     }
 
     private String handleOfflineCommand(String original, String cmd) {
-        if (containsAny(cmd, "battery", "charge", "kitni battery",
-                "battery kitna")) {
+        if (containsAny(cmd, "wifi settings", "wi-fi settings",
+                "wireless settings", "wifi setting", "wi-fi setting",
+                "wifi kholo", "wi-fi kholo", "open wifi", "open wi fi")) {
+            return openIntent(new Intent(Settings.ACTION_WIFI_SETTINGS),
+                "Opening Wi-Fi settings");
+        }
+        if (containsAny(cmd, "bluetooth settings", "bluetooth setting",
+                "bluetooth kholo", "bluetooth")) {
+            return openIntent(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
+                "Opening Bluetooth settings");
+        }
+        if (containsAny(cmd, "location settings", "location setting",
+                "location kholo", "gps settings")) {
+            return openIntent(
+                new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS),
+                "Opening Location settings"
+            );
+        }
+        if (containsAny(cmd, "display settings", "display setting",
+                "screen settings", "display kholo", "screen kholo")) {
+            return openIntent(new Intent(Settings.ACTION_DISPLAY_SETTINGS),
+                "Opening Display settings");
+        }
+        if (containsAny(cmd, "sound settings", "audio settings",
+                "sound setting", "sound kholo")) {
+            return openIntent(new Intent(Settings.ACTION_SOUND_SETTINGS),
+                "Opening Sound settings");
+        }
+        if (containsAny(cmd, "battery settings", "battery setting",
+                "battery kholo")) {
+            return openIntent(
+                new Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS),
+                "Opening Battery settings"
+            );
+        }
+        if (containsAny(cmd, "app settings", "application settings",
+                "apps settings", "manage apps", "apps kholo")) {
+            return openIntent(
+                new Intent(Settings.ACTION_APPLICATION_SETTINGS),
+                "Opening App settings"
+            );
+        }
+        if (containsAny(cmd, "accessibility settings",
+                "accessibility setting", "accessibility kholo")) {
+            return openIntent(
+                new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                "Opening Accessibility settings"
+            );
+        }
+        if (containsAny(cmd, "date and time settings",
+                "date time settings", "date settings", "time settings",
+                "date aur time settings")) {
+            return openIntent(new Intent(Settings.ACTION_DATE_SETTINGS),
+                "Opening Date and Time settings");
+        }
+        if (containsAny(cmd, "open calendar", "open my calendar",
+                "my calendar kholo", "calendar kholo", "calendar open karo")) {
+            Intent intent = new Intent(Intent.ACTION_MAIN);
+            intent.addCategory(Intent.CATEGORY_APP_CALENDAR);
+            return openIntent(intent, "Opening Calendar");
+        }
+        if (containsAny(cmd, "open alarm", "open alarms", "alarm app kholo",
+                "alarms kholo")) {
+            return openIntent(
+                new Intent(AlarmClock.ACTION_SHOW_ALARMS),
+                "Opening alarms"
+            );
+        }
+
+        if (containsAny(cmd, "battery", "charge", "charging", "kitni battery",
+                "battery kitna", "charging status", "is my phone charging",
+                "phone charging")) {
             return getBatteryStatus();
         }
         if (containsAny(cmd, "samay", "kitne baje", "what time")
@@ -1598,94 +2115,131 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             return "Today's date is " + date;
         }
 
-        if (containsAny(cmd, "volume up", "volume badhao", "awaz badhao")) {
+        if (containsAny(cmd, "current volume", "volume level", "volume kitna",
+                "awaz kitni", "awaz ka level")) {
+            return getMediaVolume();
+        }
+        if (containsAny(cmd, "increase volume", "increase the volume",
+                "volume increase", "raise volume", "turn volume up",
+                "turn up volume", "turn up the volume",
+                "volume up", "volume badhao", "awaz badhao",
+                "volume badha do", "awaz badha do")) {
             return adjustVolume(1);
         }
-        if (containsAny(cmd, "volume down", "volume kam", "awaz kam")) {
+        if (containsAny(cmd, "decrease volume", "decrease the volume",
+                "volume decrease", "lower volume", "lower the volume",
+                "turn volume down", "turn down volume", "turn down the volume",
+                "volume down", "volume kam", "awaz kam",
+                "volume kam karo", "awaz kam karo")) {
             return adjustVolume(-1);
         }
-        if (containsAny(cmd, "mute", "volume band")) {
+        if (containsAny(cmd, "unmute", "volume unmute", "awaz unmute",
+                "volume chalu", "awaz chalu")) {
+            return unmuteMediaVolume();
+        }
+        if (containsAny(cmd, "mute", "volume band", "awaz band")) {
+            rememberMediaVolume();
             return setVolume(0);
         }
-        Matcher volumePercent = Pattern.compile(
-            "(?:volume|awaz)\\s*(?:to\\s*)?(\\d{1,3})\\s*%"
-        ).matcher(cmd);
-        if (volumePercent.find()) {
-            int percent = Math.max(0, Math.min(100,
-                Integer.parseInt(volumePercent.group(1))));
+        int volumePercentage = PhoneControlParser.parseVolumePercentage(cmd);
+        if (volumePercentage >= 0) {
             AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (audio == null) {
+                return "Media volume control is unavailable.";
+            }
             int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-            return setVolume(Math.round(max * percent / 100f));
+            if (volumePercentage == 0) {
+                rememberMediaVolume();
+            }
+            return setVolume(Math.round(max * volumePercentage / 100f));
+        }
+        if (containsAny(cmd, "set volume", "volume to", "volume at",
+                "awaz ko")
+                && (containsAny(cmd, "percent", "percentage", "pratishat")
+                    || original.contains("%")
+                    || PhoneControlParser.parseVolumePercentage(cmd) < 0)) {
+            return "Please choose a media volume between 0 and 100 percent.";
         }
 
-        if (containsAny(cmd, "wifi settings", "wi-fi settings",
-                "wifi kholo", "wi-fi")) {
-            return openIntent(new Intent(Settings.ACTION_WIFI_SETTINGS),
-                "Opening Wi-Fi settings");
+        if (containsAny(cmd, "go back", "wapas jao") || "back".equals(cmd)) {
+            pendingNavigationAction = NAVIGATION_BACK;
+            return "Going back.";
         }
-        if (containsAny(cmd, "bluetooth settings", "bluetooth kholo",
-                "bluetooth")) {
-            return openIntent(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
-                "Opening Bluetooth settings");
+        if (containsAny(cmd, "go home", "home screen", "home kholo")) {
+            pendingNavigationAction = NAVIGATION_HOME;
+            return "Going to the Home screen.";
         }
-        if (containsAny(cmd, "location settings", "location kholo",
-                "gps settings")) {
-            return openIntent(
-                new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS),
-                "Opening location settings"
-            );
-        }
-        if (containsAny(cmd, "sound settings", "audio settings",
-                "sound kholo")) {
-            return openIntent(new Intent(Settings.ACTION_SOUND_SETTINGS),
-                "Opening sound settings");
-        }
+
         if (containsAny(cmd, "open settings", "settings kholo",
                 "setting kholo")) {
             return openIntent(new Intent(Settings.ACTION_SETTINGS),
                 "Opening Settings");
         }
 
-        if (containsAny(cmd, "set alarm", "alarm laga", "alarm lagao",
-                "alarm set")) {
+        if (containsAny(cmd, "set alarm", "set an alarm", "alarm laga",
+                "alarm lagao", "alarm set", "alarm")) {
             return setAlarm(cmd);
         }
         if (containsAny(cmd, "calendar event", "create event",
-                "add event", "event schedule", "calendar mein")) {
-            Intent intent = new Intent(Intent.ACTION_INSERT)
-                .setData(CalendarContract.Events.CONTENT_URI);
-            String title = removePhrases(cmd, "create calendar event",
-                "create event", "add event", "calendar event",
-                "event schedule", "calendar mein", "alex");
-            if (!title.isEmpty()) {
-                intent.putExtra(CalendarContract.Events.TITLE, title);
-            }
-            return openIntent(intent, "Opening Calendar to create an event");
+                "add event", "event schedule", "calendar mein event",
+                "schedule meeting", "schedule a meeting", "schedule event",
+                "meeting schedule", "create meeting", "create a meeting", "meeting banao",
+                "meeting bana do", "event banao", "event bana do",
+                "meeting ka event")) {
+            return createCalendarEvent(cmd);
         }
-        if (containsAny(cmd, "navigate to", "directions to",
-                "raasta", "navigation")) {
-            String destination = removePhrases(cmd, "navigate to", "directions to",
-                "raasta batao", "navigation", "alex");
-            if (destination.isEmpty()) {
-                destination = " ";
+        if (containsAny(cmd, "navigate home", "take me home",
+                "directions home", "ghar chalo", "ghar le chalo")) {
+            String homeAddress = getSavedHomeAddress();
+            if (homeAddress.isEmpty()) {
+                return "I don't have a saved home address. Add one in Alex "
+                    + "Settings before asking me to navigate home.";
             }
-            Intent intent = new Intent(
-                Intent.ACTION_VIEW,
-                Uri.parse("google.navigation:q=" + Uri.encode(destination))
+            return openMapDestination(homeAddress);
+        }
+        if (containsAny(cmd, "search maps for", "search google maps for",
+                "find on maps", "maps mein search",
+                "open maps and search for", "open google maps and search for")) {
+            String destination = removePhrases(
+                cmd,
+                "search google maps for",
+                "search maps for",
+                "open google maps and search for",
+                "open maps and search for",
+                "find on maps",
+                "maps mein search",
+                "maps mein",
+                "please",
+                "alex"
             );
-            if (!canResolve(intent)) {
-                intent = new Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse("geo:0,0?q=" + Uri.encode(destination))
-                );
+            if (destination.isEmpty()) {
+                return "What location should I search for in Maps?";
             }
-            return openIntent(intent, "Opening navigation");
+            return openMapSearch(destination);
         }
-        if (containsAny(cmd, "open maps", "maps kholo", "google maps")) {
+        if (containsAny(cmd, "open maps", "open google maps", "maps kholo",
+                "google maps kholo", "google map kholo")
+                || "google maps".equals(cmd) || "google map".equals(cmd)) {
             return openIntent(
                 new Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=")),
                 "Opening Maps"
             );
+        }
+        if (containsAny(cmd, "navigate to", "directions to",
+                "raasta", "navigation", "nearest", "nearby", "near me")) {
+            if (containsAny(cmd, "ghar", "home")) {
+                String homeAddress = getSavedHomeAddress();
+                if (homeAddress.isEmpty()) {
+                    return "I don't have a saved home address. Add one in Alex "
+                        + "Settings before asking me to navigate home.";
+                }
+                return openMapDestination(homeAddress);
+            }
+            String destination = extractMapDestination(cmd);
+            if (destination.isEmpty()) {
+                return "Where would you like to go?";
+            }
+            return openMapDestination(destination);
         }
         if (containsAny(cmd, "search web", "google search", "search for",
                 "web par search", "internet par")) {
@@ -1806,6 +2360,12 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             {"सेटिंग्स", "settings"}, {"लोकेशन", "location"},
             {"बैटरी", "battery"}, {"तारीख", "tareekh"},
             {"अलार्म", "alarm"}, {"लगाओ", "lagao"},
+            {"सुबह", "subah"}, {"रात", "raat"},
+            {"शाम", "shaam"}, {"दोपहर", "afternoon"},
+            {"कल", "kal"}, {"को", "ko"},
+            {"में", "mein"}, {"का", "ka"},
+            {"घर", "ghar"}, {"दिखाओ", "dikhao"},
+            {"पास", "nearby"}, {"नज़दीकी", "nearest"},
             {"चलाओ", "chalao"}, {"खोलिए", "kholo"},
             {"खोलो", "kholo"}, {"खोल", "kholo"},
             {"चालू", "chalu"}, {"बंद", "band"},
@@ -1832,6 +2392,8 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             {"आवाज", "awaz"}, {"कितने", "kitne"},
             {"कम", "kam"},
             {"हेलो", "hello"}, {"हाय", "hi"},
+            {"हाँ", "haan"}, {"हां", "haan"},
+            {"नहीं", "nahi"}, {"ना", "nahi"},
             {"है", "hai"}
         };
         for (String[] word : hindiWords) {
@@ -1839,7 +2401,8 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         }
         return normalized
             .replaceAll("[!?.,।]", " ")
-            .replaceAll("^\\s*(hey\\s+)?alex[,: ]*", "")
+            .replaceAll("^\\s*(?:hey|hello|hi)\\s+alex[,: ]*", "")
+            .replaceAll("^\\s*alex[,: ]*", "")
             .replaceAll("\\s+", " ")
             .trim();
     }
@@ -1847,11 +2410,18 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     private boolean handleContactCommand(String original, String cmd) {
         boolean isCall = Pattern.compile(
             "^(?:please\\s+|can you\\s+|could you\\s+)?"
-                + "(?:call|dial|phone)\\b.*"
+                + "(?:call|dial)\\b.*"
+        ).matcher(cmd).matches()
+            || Pattern.compile(
+                "^(?:please\\s+|can you\\s+|could you\\s+)?"
+                    + "phone\\s+(?!charging\\b|battery\\b|settings\\b|number\\b).+"
         ).matcher(cmd).matches()
             || containsAny(cmd, " ko call", " call karo", "phone karo",
+                "ko call karo", "ko phone", "phone lagao",
+                "ko phone lagao", "phone laga do",
                 "make a call", "place a call", "call me");
-        if (containsAny(cmd, "phone kholo", "open phone", "phone number")) {
+        if (containsAny(cmd, "phone kholo", "open phone", "phone number",
+                "phone charging", "phone ki battery", "is my phone")) {
             isCall = false;
         }
         boolean isMessage = containsAny(cmd, "send message", "send sms",
@@ -1861,13 +2431,21 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             || cmd.startsWith("message to ")
             || cmd.startsWith("sms to ");
         boolean isSearch = containsAny(cmd, "find contact", "search contact",
-            "look up contact", "contact search", "contacts mein")
+            "search for contact", "look up contact", "contact search",
+            "contacts mein")
+            || (containsAny(cmd, "find ", "search for ")
+                && containsAny(cmd, " contact", " contacts"))
             || (containsAny(cmd, "dhundo", "khojo") && cmd.contains(" ko "));
         if (isSearch && !isCall && !isMessage) {
             String contactName = removePhrases(cmd, "find contact",
-                "search contact", "look up contact", "contact search",
+                "search contact", "search for contact", "look up contact",
+                "contact search", "in my contacts", "in contacts", "from contacts",
+                "find", "search for",
                 "contacts mein", "dhundo", "khojo", "ko", "alex");
             if (contactName.isEmpty()) {
+                logCommandEvent("ACTION_FAILED",
+                    PhoneControlParser.CommandKind.FIND_CONTACT,
+                    "contact name was missing");
                 replyAndSpeak("Which contact should I search for?");
             } else {
                 beginContactLookup(contactName, null, false, true);
@@ -1888,6 +2466,9 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                 request = parseMessageRequest(cmd);
             }
             if (request == null) {
+                logCommandEvent("ACTION_FAILED",
+                    PhoneControlParser.CommandKind.SEND_SMS,
+                    "recipient or message body was missing");
                 replyAndSpeak("Who should I message, and what should the message say?");
                 return true;
             }
@@ -1907,6 +2488,9 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         }
         String contactName = extractContactName(cmd);
         if (contactName.isEmpty()) {
+            logCommandEvent("ACTION_FAILED",
+                PhoneControlParser.CommandKind.CALL,
+                "contact name was missing");
             replyAndSpeak("Who would you like me to call?");
         } else {
             beginContactLookup(contactName, null, true, false);
@@ -1949,7 +2533,7 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     private String extractContactName(String cmd) {
         return cmd.replaceAll("\\+?[0-9][0-9() .-]{5,}[0-9]", " ")
             .replaceAll(
-                "\\b(alex|please|call|phone|dial|make|a|the|to|ko|karo|"
+                "\\b(alex|hello|hey|hi|please|call|phone|dial|make|a|the|to|ko|karo|"
                     + "karna|lagao|lagana|mujhe|zara|my|can you|could you)\\b",
                 " "
             )
@@ -1968,6 +2552,11 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         pendingContactActionIsSearch = isSearch;
         if (checkSelfPermission(Manifest.permission.READ_CONTACTS)
                 != PackageManager.PERMISSION_GRANTED) {
+            logCommandEvent("ACTION_FAILED",
+                pendingContactActionIsCall
+                    ? PhoneControlParser.CommandKind.CALL
+                    : PhoneControlParser.CommandKind.FIND_CONTACT,
+                "READ_CONTACTS permission is required");
             requestPermissions(
                 new String[]{Manifest.permission.READ_CONTACTS},
                 CONTACTS_PERMISSION_REQUEST
@@ -1981,35 +2570,93 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
 
     private void lookupContactAndConfirm() {
         List<ContactMatch> matches = new ArrayList<>();
-        String target = pendingContactName.toLowerCase(Locale.ROOT);
+        Map<String, ContactRecord> contacts = new LinkedHashMap<>();
         try (Cursor cursor = getContentResolver().query(
-                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                ContactsContract.Data.CONTENT_URI,
                 new String[]{
-                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                    ContactsContract.Data.CONTACT_ID,
+                    ContactsContract.Data.DISPLAY_NAME,
+                    ContactsContract.Data.MIMETYPE,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER,
+                    ContactsContract.CommonDataKinds.Nickname.NAME
                 },
-                null,
-                null,
-                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+                ContactsContract.Data.MIMETYPE + " IN (?, ?)",
+                new String[]{
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+                    ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE
+                },
+                ContactsContract.Data.DISPLAY_NAME
                     + " COLLATE NOCASE ASC")) {
             if (cursor != null) {
                 while (cursor.moveToNext()) {
-                    String name = cursor.getString(0);
-                    String number = cursor.getString(1);
-                    if (name != null && number != null
-                            && name.toLowerCase(Locale.ROOT).contains(target)
-                            && matches.size() < 10) {
-                        matches.add(new ContactMatch(name, number));
+                    String contactId = cursor.getString(0);
+                    String name = cursor.getString(1);
+                    String mimeType = cursor.getString(2);
+                    if (contactId == null || name == null) {
+                        continue;
+                    }
+                    ContactRecord record = contacts.get(contactId);
+                    if (record == null) {
+                        record = new ContactRecord(name);
+                        contacts.put(contactId, record);
+                    }
+                    if (ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE
+                            .equals(mimeType)) {
+                        String number = cursor.getString(3);
+                        if (number != null && !number.trim().isEmpty()) {
+                            record.numbers.add(number);
+                        }
+                    } else if (ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE
+                            .equals(mimeType)) {
+                        String nickname = cursor.getString(4);
+                        if (nickname != null && !nickname.trim().isEmpty()) {
+                            record.nicknames.add(nickname);
+                        }
                     }
                 }
             }
         } catch (SecurityException exception) {
+            logCommandEvent("ACTION_FAILED",
+                pendingContactActionIsCall
+                    ? PhoneControlParser.CommandKind.CALL
+                    : pendingContactActionIsSearch
+                        ? PhoneControlParser.CommandKind.FIND_CONTACT
+                        : PhoneControlParser.CommandKind.SEND_SMS,
+                "contacts access was denied");
             replyAndSpeak("Contacts access was denied. I can't look up that contact.");
             clearPendingContactAction();
             return;
         }
 
+        for (ContactRecord contact : contacts.values()) {
+            boolean nameMatches = PhoneControlParser.contactNameMatches(
+                pendingContactName,
+                contact.name
+            );
+            if (!nameMatches) {
+                for (String nickname : contact.nicknames) {
+                    if (PhoneControlParser.contactNameMatches(
+                            pendingContactName, nickname)) {
+                        nameMatches = true;
+                        break;
+                    }
+                }
+            }
+            if (nameMatches) {
+                for (String number : contact.numbers) {
+                    matches.add(new ContactMatch(contact.name, number));
+                }
+            }
+        }
+
         if (matches.isEmpty()) {
+            logCommandEvent("ACTION_FAILED",
+                pendingContactActionIsCall
+                    ? PhoneControlParser.CommandKind.CALL
+                    : pendingContactActionIsSearch
+                        ? PhoneControlParser.CommandKind.FIND_CONTACT
+                        : PhoneControlParser.CommandKind.SEND_SMS,
+                "no matching contact");
             replyAndSpeak("I couldn't find " + pendingContactName
                 + " in your contacts.");
             clearPendingContactAction();
@@ -2017,6 +2664,8 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         }
 
         if (pendingContactActionIsSearch) {
+            logCommandEvent("ACTION_SUCCESS",
+                PhoneControlParser.CommandKind.FIND_CONTACT, null);
             String[] choices = new String[matches.size()];
             for (int i = 0; i < matches.size(); i++) {
                 ContactMatch match = matches.get(i);
@@ -2027,17 +2676,38 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                 .setItems(choices, null)
                 .setPositiveButton("Close", null)
                 .show();
-            replyAndSpeak("I found " + matches.size()
-                + " matching contacts. Their details are shown on screen.");
+            Set<String> matchedNames = new LinkedHashSet<>();
+            for (ContactMatch match : matches) {
+                matchedNames.add(match.name);
+            }
+            String spokenNames = String.join(", ", matchedNames);
+            replyAndSpeak(matchedNames.size() == 1
+                ? "I found " + spokenNames + ". The number is shown on screen."
+                : "I found these matching contacts: " + spokenNames
+                    + ". Choose the right one on screen.");
             clearPendingContactAction();
             return;
         }
 
         if (matches.size() == 1) {
+            logCommandEvent(
+                "ACTION_SUCCESS",
+                pendingContactActionIsCall
+                    ? PhoneControlParser.CommandKind.CALL
+                    : PhoneControlParser.CommandKind.SEND_SMS,
+                "contact resolved; explicit confirmation is required"
+            );
             confirmResolvedContact(matches.get(0));
             return;
         }
 
+        logCommandEvent(
+            "ACTION_SUCCESS",
+            pendingContactActionIsCall
+                ? PhoneControlParser.CommandKind.CALL
+                : PhoneControlParser.CommandKind.SEND_SMS,
+            "multiple contacts found; user selection is required"
+        );
         String[] choices = new String[matches.size()];
         for (int i = 0; i < matches.size(); i++) {
             ContactMatch match = matches.get(i);
@@ -2063,22 +2733,110 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     }
 
     private void confirmCall(String number, String displayName) {
-        new AlertDialog.Builder(this)
+        clearPendingCallConfirmation(false);
+        pendingCallConfirmationNumber = number;
+        pendingCallConfirmationName = displayName;
+        pendingCallConfirmationTime = SystemClock.elapsedRealtime();
+        pendingCallDialog = new AlertDialog.Builder(this)
             .setTitle("Confirm call")
-            .setMessage("Open the dialer for " + displayName
-                + " at " + number + "? You can review it before calling.")
-            .setPositiveButton("Open dialer", (dialog, which) ->
-                openIntent(
-                    new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)),
-                    "Opening the dialer"
-                ))
-            .setNegativeButton("Cancel", null)
-            .show();
-        replyAndSpeak("I found " + displayName
-            + ". Please confirm in the dialog before opening the dialer.");
+            .setMessage("Place a call to " + displayName + " at " + number + "?")
+            .setPositiveButton("Call", (dialog, which) ->
+                completePendingCallConfirmation())
+            .setNegativeButton("Cancel", (dialog, which) ->
+                clearPendingCallConfirmation(false))
+            .create();
+        pendingCallDialog.setOnCancelListener(dialog ->
+            clearPendingCallConfirmation(false));
+        pendingCallDialog.show();
+        logCommandEvent("ACTION_SUCCESS",
+            PhoneControlParser.CommandKind.CALL,
+            "explicit call confirmation is pending");
+        replyAndSpeak("Should I call " + displayName
+            + "? Say yes to call or no to cancel.");
+    }
+
+    private boolean handlePendingCallConfirmation(String cmd) {
+        if (pendingCallConfirmationNumber == null) {
+            return false;
+        }
+        if (SystemClock.elapsedRealtime() - pendingCallConfirmationTime > 45000) {
+            clearPendingCallConfirmation(true);
+            return false;
+        }
+        String confirmation = cmd.trim();
+        if ("yes".equals(confirmation) || "yeah".equals(confirmation)
+                || "haan".equals(confirmation) || "han".equals(confirmation)
+                || "confirm".equals(confirmation)) {
+            completePendingCallConfirmation();
+            return true;
+        }
+        if ("no".equals(confirmation) || "nahi".equals(confirmation)
+                || "cancel".equals(confirmation) || "no thanks".equals(confirmation)) {
+            clearPendingCallConfirmation(true);
+            replyAndSpeak("Okay, I won't place the call.");
+            return true;
+        }
+        clearPendingCallConfirmation(true);
+        return false;
+    }
+
+    private void completePendingCallConfirmation() {
+        String number = pendingCallConfirmationNumber;
+        String name = pendingCallConfirmationName;
+        clearPendingCallConfirmation(true);
+        if (number != null) {
+            placeConfirmedCall(number, name == null ? number : name);
+        }
+    }
+
+    private void clearPendingCallConfirmation(boolean dismissDialog) {
+        AlertDialog dialog = pendingCallDialog;
+        pendingCallDialog = null;
+        pendingCallConfirmationNumber = null;
+        pendingCallConfirmationName = null;
+        pendingCallConfirmationTime = 0;
+        if (dismissDialog && dialog != null && dialog.isShowing()) {
+            dialog.dismiss();
+        }
+    }
+
+    private void placeConfirmedCall(String number, String displayName) {
+        if (checkSelfPermission(Manifest.permission.CALL_PHONE)
+                != PackageManager.PERMISSION_GRANTED) {
+            logCommandEvent("ACTION_FAILED",
+                PhoneControlParser.CommandKind.CALL,
+                "CALL_PHONE permission is required");
+            pendingConfirmedCallNumber = number;
+            pendingConfirmedCallName = displayName;
+            requestPermissions(
+                new String[]{Manifest.permission.CALL_PHONE},
+                CALL_PHONE_PERMISSION_REQUEST
+            );
+            return;
+        }
+        try {
+            startActivity(new Intent(
+                Intent.ACTION_CALL,
+                Uri.fromParts("tel", number, null)
+            ));
+            logCommandEvent("ACTION_SUCCESS",
+                PhoneControlParser.CommandKind.CALL, null);
+            replyAndSpeak("Calling " + displayName + ".");
+        } catch (ActivityNotFoundException | SecurityException exception) {
+            Log.e("AlexVoiceCommands", "ACTION_FAILED kind=CALL", exception);
+            logCommandEvent("ACTION_FAILED",
+                PhoneControlParser.CommandKind.CALL,
+                "Android rejected the confirmed call");
+            replyAndSpeak(
+                "I couldn't place that call: " + exception.getMessage()
+            );
+        }
     }
 
     private void confirmSms(String number, String displayName, String body) {
+        logCommandEvent("ACTION_SUCCESS",
+            PhoneControlParser.CommandKind.SEND_SMS,
+            "message review is pending; nothing was sent");
         new AlertDialog.Builder(this)
             .setTitle("Review message")
             .setMessage("To: " + displayName + " (" + number + ")\n\n" + body
@@ -2089,7 +2847,11 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                     Uri.fromParts("smsto", number, null)
                 );
                 intent.putExtra("sms_body", body);
-                openIntent(intent, "Opening your messaging app");
+                String result = openIntent(
+                    intent,
+                    "Opening your messaging app with the message ready to review"
+                );
+                replyAndSpeak(result);
             })
             .setNegativeButton("Cancel", null)
             .show();
@@ -2112,6 +2874,8 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         boolean turnOff = containsAny(cmd, "turn off", "switch off", "disable",
             "torch off", "flashlight off", "flash light off", "band karo");
         if (!turnOn && !turnOff) {
+            logCommandEvent("ACTION_FAILED", null,
+                "flashlight state was not specified");
             replyAndSpeak("Should I turn the flashlight on or off?");
             return true;
         }
@@ -2133,20 +2897,32 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     private void applyTorchState(boolean enabled) {
         CameraManager cameraManager =
             (CameraManager) getSystemService(CAMERA_SERVICE);
+        if (cameraManager == null) {
+            logCommandEvent("ACTION_FAILED", null,
+                "Camera service is unavailable");
+            replyAndSpeak("Camera service is unavailable.");
+            return;
+        }
         try {
             for (String cameraId : cameraManager.getCameraIdList()) {
                 Boolean hasFlash = cameraManager.getCameraCharacteristics(cameraId)
                     .get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
                 if (Boolean.TRUE.equals(hasFlash)) {
                     cameraManager.setTorchMode(cameraId, enabled);
+                    logCommandEvent("ACTION_SUCCESS", null, "FLASHLIGHT");
                     replyAndSpeak(enabled
                         ? "Flashlight is on."
                         : "Flashlight is off.");
                     return;
                 }
             }
+            logCommandEvent("ACTION_FAILED", null,
+                "No camera with a flashlight was found");
             replyAndSpeak("This device does not report an available flashlight.");
         } catch (CameraAccessException | SecurityException exception) {
+            Log.e("AlexVoiceCommands", "ACTION_FAILED kind=FLASHLIGHT", exception);
+            logCommandEvent("ACTION_FAILED", null,
+                "Android rejected the flashlight change");
             replyAndSpeak("I couldn't change the flashlight: "
                 + exception.getMessage());
         }
@@ -2166,17 +2942,42 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             return "Battery status is unavailable.";
         }
         int percentage = Math.round(level * 100f / scale);
-        return "Your battery is at " + percentage + " percent.";
+        int batteryStatus = battery.getIntExtra(
+            BatteryManager.EXTRA_STATUS,
+            BatteryManager.BATTERY_STATUS_UNKNOWN
+        );
+        String chargingStatus;
+        if (batteryStatus == BatteryManager.BATTERY_STATUS_CHARGING) {
+            chargingStatus = "The phone is charging.";
+        } else if (batteryStatus == BatteryManager.BATTERY_STATUS_FULL) {
+            chargingStatus = "The phone is fully charged.";
+        } else if (batteryStatus == BatteryManager.BATTERY_STATUS_DISCHARGING
+                || batteryStatus == BatteryManager.BATTERY_STATUS_NOT_CHARGING) {
+            chargingStatus = "The phone is not charging.";
+        } else {
+            BatteryManager manager = getSystemService(BatteryManager.class);
+            chargingStatus = manager != null && manager.isCharging()
+                ? "The phone is charging."
+                : "Charging status is unavailable.";
+        }
+        return "Your battery is at " + percentage + " percent. "
+            + chargingStatus;
     }
 
     private String adjustVolume(int delta) {
         AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (audio == null) {
+            return "Media volume control is unavailable.";
+        }
         int current = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
         return setVolume(current + delta);
     }
 
     private String setVolume(int volume) {
         AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (audio == null) {
+            return "Media volume control is unavailable.";
+        }
         int maximum = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
         if (maximum <= 0) {
             return "Media volume control is unavailable.";
@@ -2184,43 +2985,227 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         int target = Math.max(0, Math.min(maximum, volume));
         try {
             audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0);
-            return "Media volume set to " + Math.round(target * 100f / maximum)
-                + " percent.";
+            int actual = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+            int actualPercent = Math.round(actual * 100f / maximum);
+            if (actual != target) {
+                return "Android kept media volume at " + actualPercent
+                    + " percent; the requested level was not applied.";
+            }
+            if (actual > 0) {
+                getSharedPreferences(VOLUME_PREFERENCES, MODE_PRIVATE)
+                    .edit()
+                    .putInt(LAST_MEDIA_VOLUME_KEY, actual)
+                    .apply();
+            }
+            return "Media volume is now " + actualPercent + " percent.";
         } catch (SecurityException exception) {
             return "Android denied the volume change: " + exception.getMessage();
         }
     }
 
+    private String getMediaVolume() {
+        AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (audio == null) {
+            return "Media volume is unavailable.";
+        }
+        int maximum = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        if (maximum <= 0) {
+            return "Media volume is unavailable.";
+        }
+        int current = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        int percentage = Math.round(current * 100f / maximum);
+        return "Media volume is " + percentage + " percent ("
+            + current + " of " + maximum + " steps).";
+    }
+
+    private void rememberMediaVolume() {
+        AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (audio == null) {
+            return;
+        }
+        int current = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        if (current > 0) {
+            getSharedPreferences(VOLUME_PREFERENCES, MODE_PRIVATE)
+                .edit()
+                .putInt(LAST_MEDIA_VOLUME_KEY, current)
+                .apply();
+        }
+    }
+
+    private String unmuteMediaVolume() {
+        AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (audio == null) {
+            return "Media volume control is unavailable.";
+        }
+        int maximum = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        int previous = getSharedPreferences(VOLUME_PREFERENCES, MODE_PRIVATE)
+            .getInt(LAST_MEDIA_VOLUME_KEY, Math.max(1, maximum / 2));
+        return setVolume(Math.min(maximum, Math.max(1, previous)));
+    }
     private String setAlarm(String cmd) {
-        Intent intent = new Intent(AlarmClock.ACTION_SET_ALARM);
-        Matcher time = Pattern.compile(
-            "(?:for|at|ko)\\s+(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?"
-        ).matcher(cmd);
-        if (!time.find()) {
-            time = Pattern.compile(
-                "\\b(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?\\s*baje"
-            ).matcher(cmd);
+        PhoneControlParser.TimeResult time = PhoneControlParser.parseTime(cmd);
+        if (time == null) {
+            return "What time should I set the alarm for?";
         }
-        if (time.find(0)) {
-            int hour = Integer.parseInt(time.group(1));
-            int minute = time.group(2) == null
-                ? 0
-                : Integer.parseInt(time.group(2));
-            String meridiem = time.group(3);
-            if (hour < 0 || hour > 23 || minute > 59) {
-                return "That alarm time doesn't look valid.";
-            }
-            if (meridiem != null) {
-                hour %= 12;
-                if ("pm".equals(meridiem)) {
-                    hour += 12;
-                }
-            }
-            intent.putExtra(AlarmClock.EXTRA_HOUR, hour);
-            intent.putExtra(AlarmClock.EXTRA_MINUTES, minute);
-            return openIntent(intent, "Opening the Clock app to set your alarm");
+        if (!time.valid) {
+            return "That alarm time doesn't look valid. Please say the time again.";
         }
-        return openIntent(intent, "Choose a time in the Clock app");
+        if (time.ambiguous) {
+            showTimePeriodChoice("Set alarm", time, pm ->
+                replyAndSpeak(openAlarmAt(time.hourWithPeriod(pm), time.minute)));
+            return "Should I set that alarm for AM or PM? Choose one option.";
+        }
+        return openAlarmAt(time.hour, time.minute);
+    }
+
+    private String openAlarmAt(int hour, int minute) {
+        Intent intent = new Intent(AlarmClock.ACTION_SET_ALARM)
+            .putExtra(AlarmClock.EXTRA_HOUR, hour)
+            .putExtra(AlarmClock.EXTRA_MINUTES, minute);
+        return openIntent(intent, "Opening Clock to review and set the alarm");
+    }
+
+    private String createCalendarEvent(String cmd) {
+        Calendar date = PhoneControlParser.parseDate(cmd, Calendar.getInstance());
+        if (date == null) {
+            return "What date should I put this event on?";
+        }
+        PhoneControlParser.TimeResult time = PhoneControlParser.parseTime(cmd);
+        if (time == null) {
+            return "What time should I put this event at?";
+        }
+        if (!time.valid) {
+            return "That event time doesn't look valid. Please say the time again.";
+        }
+        String title = extractCalendarTitle(cmd, time.matchedText);
+        if (title.isEmpty()) {
+            return "What should I call this calendar event?";
+        }
+        if (time.ambiguous) {
+            final String eventTitle = title;
+            final Calendar eventDate = date;
+            showTimePeriodChoice("Create calendar event", time, pm ->
+                replyAndSpeak(openCalendarEvent(
+                    eventTitle,
+                    eventDate,
+                    time.hourWithPeriod(pm),
+                    time.minute
+                )));
+            return "Should I schedule " + title + " for AM or PM? Choose one option.";
+        }
+        return openCalendarEvent(title, date, time.hour, time.minute);
+    }
+
+    private String openCalendarEvent(
+            String title, Calendar date, int hour, int minute) {
+        Calendar start = (Calendar) date.clone();
+        start.set(Calendar.HOUR_OF_DAY, hour);
+        start.set(Calendar.MINUTE, minute);
+        if (start.before(Calendar.getInstance())) {
+            return "That event time has already passed. Choose a future date and time.";
+        }
+        Calendar end = (Calendar) start.clone();
+        end.add(Calendar.HOUR_OF_DAY, 1);
+        Intent intent = new Intent(Intent.ACTION_INSERT)
+            .setData(CalendarContract.Events.CONTENT_URI)
+            .putExtra(CalendarContract.Events.TITLE, title)
+            .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, start.getTimeInMillis())
+            .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end.getTimeInMillis());
+        return openIntent(
+            intent,
+            "Opening Calendar with the event details filled in. Review and save it there"
+        );
+    }
+
+    private String extractCalendarTitle(String cmd, String matchedTime) {
+        String title = cmd;
+        if (matchedTime != null && !matchedTime.isEmpty()) {
+            title = title.replaceFirst(Pattern.quote(matchedTime), " ");
+        }
+        title = title.replaceAll(
+            "\\b(tomorrow|today|kal|aaj|next|sunday|monday|tuesday|"
+                + "wednesday|thursday|friday|saturday|ravivar|raviwar|"
+                + "somvar|somvaar|mangalvar|mangalvaar|budhvar|budhvaar|"
+                + "guruvar|guruvaar|shukravar|shukravaar|shanivar|shanivaar)\\b",
+            " "
+        );
+        String months =
+            "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
+                + "jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|"
+                + "oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+        title = title.replaceAll(
+            "\\b\\d{1,2}(?:st|nd|rd|th)?\\s+" + months + "\\b",
+            " "
+        );
+        title = title.replaceAll(
+            "\\b" + months + "\\s+\\d{1,2}(?:st|nd|rd|th)?\\b",
+            " "
+        );
+        title = title.replaceAll(
+            "\\b\\d{1,2}[/-]\\d{1,2}(?:[/-]\\d{2,4})?\\b",
+            " "
+        );
+        title = title.replaceAll(
+            "\\b(create|add|schedule|make|calendar|event|banao|bana|do|"
+                + "please|alex|the|a|an|for|on|at|ko|ka|mein|mera|my)\\b",
+            " "
+        );
+        return title.replaceAll("\\s+", " ").trim();
+    }
+
+    private void showTimePeriodChoice(
+            String title,
+            PhoneControlParser.TimeResult time,
+            PeriodSelection selection) {
+        String timeLabel = String.format(
+            Locale.ROOT, "%d:%02d", time.hour, time.minute
+        );
+        new AlertDialog.Builder(this)
+            .setTitle("AM or PM?")
+            .setMessage(title + " at " + timeLabel
+                + " could mean either AM or PM.")
+            .setPositiveButton("AM", (dialog, which) -> selection.onSelected(false))
+            .setNegativeButton("PM", (dialog, which) -> selection.onSelected(true))
+            .setNeutralButton("Cancel", (dialog, which) ->
+                replyAndSpeak("Okay, I cancelled that request."))
+            .show();
+    }
+
+    private interface PeriodSelection {
+        void onSelected(boolean pm);
+    }
+
+    private String extractMapDestination(String cmd) {
+        return removePhrases(
+            cmd,
+            "navigate to", "directions to", "show me", "find me",
+            "nearest", "nearby", "near me", "dikhao", "dikha do",
+            "dikhado", "dikha", "raasta batao", "ka rasta", "rasta",
+            "navigation", "maps", "map", "google", "mujhe", "please",
+            "alex", "par"
+        );
+    }
+
+    private String openMapDestination(String destination) {
+        Intent intent = new Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("google.navigation:q=" + Uri.encode(destination))
+        );
+        if (!canResolve(intent)) {
+            intent = new Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("geo:0,0?q=" + Uri.encode(destination))
+            );
+        }
+        return openIntent(intent, "Opening Maps for " + destination);
+    }
+
+    private String openMapSearch(String query) {
+        Intent intent = new Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("geo:0,0?q=" + Uri.encode(query))
+        );
+        return openIntent(intent, "Searching Maps for " + query);
     }
 
     private String getDeviceInfo() {
@@ -2232,19 +3217,31 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         AppAccessPolicy.Decision decision =
             AppAccessPolicy.classifyIntent(this, intent);
         if (decision != AppAccessPolicy.Decision.ALLOWED) {
+            logCommandEvent("ACTION_FAILED", null,
+                "Intent policy rejected " + intent.getAction());
             if (decision == AppAccessPolicy.Decision.UNAVAILABLE) {
                 return "That action isn't available on this device.";
             }
             return AppAccessPolicy.denialMessage(decision);
         }
         if (!canResolve(intent)) {
+            logCommandEvent("ACTION_FAILED", null,
+                "No activity resolves " + intent.getAction());
             return "That action isn't available on this device.";
         }
         try {
+            logCommandEvent("ACTION_STARTED", null, intent.getAction());
             startActivity(intent);
+            logCommandEvent("ACTION_SUCCESS", null, intent.getAction());
             return successMessage + ".";
         } catch (ActivityNotFoundException | SecurityException exception) {
-            return "Android couldn't open that action. Nothing was launched.";
+            Log.e(
+                "AlexVoiceCommands",
+                "ACTION_FAILED action=" + intent.getAction(),
+                exception
+            );
+            return "Android couldn't open that action: "
+                + exception.getMessage() + ". Nothing was launched.";
         }
     }
 
@@ -2266,7 +3263,7 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     }
 
     private String launchAppByName(String appName) {
-        String requested = appName.toLowerCase(Locale.ROOT).trim();
+        String requested = PhoneControlParser.normalizeName(appName);
         if (AppAccessPolicy.isPaymentTarget(requested)) {
             return AppAccessPolicy.PAYMENT_BLOCK_MESSAGE;
         }
@@ -2274,55 +3271,89 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         launcherIntent.addCategory(Intent.CATEGORY_LAUNCHER);
         List<ResolveInfo> apps = getPackageManager()
             .queryIntentActivities(launcherIntent, 0);
-        List<ResolveInfo> exactMatches = new ArrayList<>();
-        List<ResolveInfo> partialMatches = new ArrayList<>();
-        Set<String> exactPackages = new HashSet<>();
-        Set<String> partialPackages = new HashSet<>();
+        Map<String, AppMatch> matchesByPackage = new HashMap<>();
         for (ResolveInfo app : apps) {
-            if (app.activityInfo == null) {
+            if (app.activityInfo == null
+                    || app.activityInfo.applicationInfo == null) {
                 continue;
             }
             String packageName = app.activityInfo.packageName;
-            CharSequence appLabel = app.loadLabel(getPackageManager());
-            String label = String.valueOf(appLabel).toLowerCase(Locale.ROOT);
-            if (label.equals(requested) && exactPackages.add(packageName)) {
-                exactMatches.add(app);
-            } else if (label.contains(requested)
-                    && partialPackages.add(packageName)) {
-                partialMatches.add(app);
+            String label = String.valueOf(app.loadLabel(getPackageManager()));
+            int score = PhoneControlParser.appNameScore(requested, label);
+            if (score < 76) {
+                continue;
+            }
+            AppAccessPolicy.Decision decision =
+                AppAccessPolicy.classifyVoiceLaunchTarget(
+                    packageName,
+                    label
+                );
+            if (decision != AppAccessPolicy.Decision.ALLOWED) {
+                return AppAccessPolicy.denialMessage(decision);
+            }
+            AppMatch previous = matchesByPackage.get(packageName);
+            if (previous == null || score > previous.score) {
+                matchesByPackage.put(packageName, new AppMatch(app, label, score));
             }
         }
-        if (exactMatches.isEmpty() && partialMatches.isEmpty()) {
+        if (matchesByPackage.isEmpty()) {
             return "I couldn't find an installed app named " + appName + ".";
         }
-        if (exactMatches.isEmpty()) {
-            return "I found a similar app name. Please say the exact full app name.";
+
+        List<AppMatch> matches = new ArrayList<>(matchesByPackage.values());
+        Collections.sort(matches, (left, right) ->
+            Integer.compare(right.score, left.score));
+        int bestScore = matches.get(0).score;
+        if (bestScore < 78) {
+            return "I couldn't confidently match " + appName
+                + " to an installed app.";
         }
-        List<ResolveInfo> matches = exactMatches;
-        if (matches.size() != 1) {
-            return "I found multiple apps matching that name. Please say the "
-                + "full app name you want.";
+        List<AppMatch> bestMatches = new ArrayList<>();
+        for (AppMatch match : matches) {
+            if (match.score < bestScore - 6) {
+                break;
+            }
+            bestMatches.add(match);
+        }
+        if (bestMatches.size() > 1) {
+            showAppChoices(bestMatches);
+            return "I found more than one app matching " + appName
+                + ". Choose the app you mean.";
         }
 
-        ResolveInfo match = matches.get(0);
-        String packageName = match.activityInfo.packageName;
-        AppAccessPolicy.Decision decision =
-            AppAccessPolicy.classifyPackage(this, packageName);
-        if (decision != AppAccessPolicy.Decision.ALLOWED) {
-            return AppAccessPolicy.denialMessage(decision);
+        return launchMatchedApp(bestMatches.get(0));
+    }
+
+    private void showAppChoices(List<AppMatch> matches) {
+        String[] labels = new String[matches.size()];
+        for (int i = 0; i < matches.size(); i++) {
+            labels[i] = matches.get(i).label;
         }
+        new AlertDialog.Builder(this)
+            .setTitle("Choose an app")
+            .setItems(labels, (dialog, which) ->
+                replyAndSpeak(launchMatchedApp(matches.get(which))))
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    private String launchMatchedApp(AppMatch match) {
+        String packageName = match.resolveInfo.activityInfo.packageName;
         Intent launchIntent = new Intent(Intent.ACTION_MAIN);
         launchIntent.addCategory(Intent.CATEGORY_LAUNCHER);
         launchIntent.setComponent(new ComponentName(
             packageName,
-            match.activityInfo.name
+            match.resolveInfo.activityInfo.name
         ));
-        return openIntent(
-            launchIntent,
-            "Opening " + getPackageManager().getApplicationLabel(
-                match.activityInfo.applicationInfo
-            )
-        );
+        try {
+            startActivity(launchIntent);
+            logCommandEvent("ACTION_SUCCESS", null, "OPEN_APP");
+            return "Opening " + match.label + ".";
+        } catch (ActivityNotFoundException | SecurityException exception) {
+            Log.e("AlexVoiceCommands", "ACTION_FAILED kind=OPEN_APP", exception);
+            return "Android couldn't open " + match.label + ": "
+                + exception.getMessage() + ".";
+        }
     }
 
     private String removePhrases(String source, String... phrases) {
@@ -2362,7 +3393,6 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                 reason,
                 currentResponseLanguage
             );
-            setAlwaysListeningEnabled(false);
         }
     }
 
@@ -2382,12 +3412,6 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             && capabilities.hasCapability(
                 NetworkCapabilities.NET_CAPABILITY_VALIDATED
             );
-    }
-
-    private boolean isOnlineAiAvailable() {
-        return remoteAiProvider != null
-            && hasValidatedInternet()
-            && remoteAiConfigurationError == null;
     }
 
     private void respondWithProvider(int generation, AiProvider provider) {
@@ -2424,6 +3448,7 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                     }
                     remoteAiFailed = true;
                     remoteAiResponded = false;
+                    Log.e("MainActivity", "Online Gemini request failed: " + error);
                     updateAiState();
                     String message = localizeReply(
                         "AI connection error: " + error,
@@ -2468,11 +3493,13 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                 + "Ask one focused clarifying question only when essential; "
                 + "occasionally ask one relevant next-step question when it "
                 + "would help, but do not force a question into every reply. "
-                + "Never claim to "
+                + "Never invent facts. If you are unsure or do not know, say "
+                + "so clearly instead of guessing. Never claim to "
                 + "have live internet information; be transparent when a "
                 + "request needs current online data. Keep spoken "
                 + "responses concise. Never claim to perform phone actions "
-                + "that are not present in the conversation.";
+                + "that are not present in the conversation. Never open or "
+                + "control payment or UPI apps.";
     }
 
     private String resolveResponseLanguage(
@@ -2765,18 +3792,54 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                 : "Aaj ki tareekh " + date + " hai.";
         }
         if (reply.startsWith("Your battery is at ")) {
-            String level = reply.substring("Your battery is at ".length())
-                .replace(" percent.", "");
+            int statusStart = reply.indexOf(" percent.");
+            String level = statusStart < 0
+                ? reply.substring("Your battery is at ".length())
+                : reply.substring(
+                    "Your battery is at ".length(),
+                    statusStart
+                );
+            String status = statusStart < 0
+                ? ""
+                : reply.substring(statusStart + " percent. ".length()).trim();
+            String localizedStatus;
+            if (status.startsWith("The phone is charging.")) {
+                localizedStatus = LANGUAGE_HINDI.equals(language)
+                    ? "फोन चार्ज हो रहा है।"
+                    : "Phone charge ho raha hai.";
+            } else if (status.startsWith("The phone is fully charged.")) {
+                localizedStatus = LANGUAGE_HINDI.equals(language)
+                    ? "फोन पूरी तरह चार्ज है।"
+                    : "Phone fully charged hai.";
+            } else if (status.startsWith("The phone is not charging.")) {
+                localizedStatus = LANGUAGE_HINDI.equals(language)
+                    ? "फोन चार्ज नहीं हो रहा है।"
+                    : "Phone charge nahi ho raha hai.";
+            } else if (!status.isEmpty()) {
+                localizedStatus = LANGUAGE_HINDI.equals(language)
+                    ? "चार्जिंग की स्थिति उपलब्ध नहीं है।"
+                    : "Charging status available nahi hai.";
+            } else {
+                localizedStatus = "";
+            }
             return LANGUAGE_HINDI.equals(language)
-                ? "आपके फोन की बैटरी " + level + " प्रतिशत है।"
-                : "Aapke phone ki battery " + level + " percent hai.";
+                ? "आपके फोन की बैटरी " + level + " प्रतिशत है। "
+                    + localizedStatus
+                : "Aapke phone ki battery " + level + " percent hai. "
+                    + localizedStatus;
         }
-        if (reply.startsWith("Media volume set to ")) {
-            String level = reply.substring("Media volume set to ".length())
-                .replace(" percent.", "");
+        Matcher volumeReply = Pattern.compile(
+            "Media volume (?:is now|is|set to) (\\d+) percent"
+                + "(?: \\(([^)]+)\\))?\\."
+        ).matcher(reply);
+        if (volumeReply.find()) {
+            String level = volumeReply.group(1);
+            String detail = volumeReply.group(2);
             return LANGUAGE_HINDI.equals(language)
-                ? "Media volume " + level + " प्रतिशत पर सेट है।"
-                : "Media volume " + level + " percent par set hai.";
+                ? "Media volume " + level + " प्रतिशत पर है"
+                    + (detail == null ? "।" : " (" + detail + ")।")
+                : "Media volume " + level + " percent par hai"
+                    + (detail == null ? "." : " (" + detail + ").");
         }
         if (reply.startsWith("Media volume control is unavailable.")) {
             return LANGUAGE_HINDI.equals(language)
@@ -2812,6 +3875,84 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             return LANGUAGE_HINDI.equals(language)
                 ? "Alarm का समय सही नहीं लग रहा। कृपया फिर से बताएं।"
                 : "Alarm ka time sahi nahi lag raha. Please dobara batayein.";
+        }
+        if (reply.startsWith("What time should I set the alarm")) {
+            return LANGUAGE_HINDI.equals(language)
+                ? "Alarm किस समय के लिए लगाना है?"
+                : "Alarm kis time ke liye set karna hai?";
+        }
+        if (reply.startsWith("Should I set that alarm for AM or PM")) {
+            return LANGUAGE_HINDI.equals(language)
+                ? "Alarm का समय AM है या PM? कृपया एक चुनें।"
+                : "Alarm AM ka hai ya PM ka? Please ek chunein.";
+        }
+        if (reply.startsWith("Should I schedule ")) {
+            String title = reply.substring("Should I schedule ".length())
+                .replaceFirst(" for AM or PM\\? Choose one option\\.$", "");
+            return LANGUAGE_HINDI.equals(language)
+                ? title + " event के लिए AM या PM चुनें।"
+                : title + " event ke liye AM ya PM chunein.";
+        }
+        if (reply.startsWith("What date should I put this event on?")) {
+            return LANGUAGE_HINDI.equals(language)
+                ? "Calendar event किस तारीख को रखना है?"
+                : "Calendar event kis date ko rakhna hai?";
+        }
+        if (reply.startsWith("What time should I put this event at?")) {
+            return LANGUAGE_HINDI.equals(language)
+                ? "Calendar event किस समय रखना है?"
+                : "Calendar event kis time rakhna hai?";
+        }
+        if (reply.startsWith("What should I call this calendar event?")) {
+            return LANGUAGE_HINDI.equals(language)
+                ? "Calendar event का नाम क्या रखना है?"
+                : "Calendar event ka naam kya rakhna hai?";
+        }
+        if (reply.startsWith("That event time has already passed.")) {
+            return LANGUAGE_HINDI.equals(language)
+                ? "Event का समय बीत चुका है। कृपया आगे की तारीख और समय चुनें।"
+                : "Event ka time beet chuka hai. Future date aur time chunein.";
+        }
+        if (reply.startsWith("I don't have a saved home address.")) {
+            return LANGUAGE_HINDI.equals(language)
+                ? "Home address सेव नहीं है। Navigate home कहने से पहले Alex "
+                    + "Settings में अपना address जोड़ें।"
+                : "Home address save nahi hai. Navigate home bolne se pehle "
+                    + "Alex Settings mein apna address add karein.";
+        }
+        if (reply.startsWith("I will pause the conversation.")) {
+            return LANGUAGE_HINDI.equals(language)
+                ? "मैं बातचीत रोक रही हूँ। फिर से शुरू करने के लिए Alex कहें।"
+                : "Main conversation pause kar rahi hoon. Resume karne ke liye Alex boliye.";
+        }
+        if (reply.startsWith("Going back.")) {
+            return LANGUAGE_HINDI.equals(language)
+                ? "वापस जा रही हूँ।"
+                : "Wapas ja rahi hoon.";
+        }
+        if (reply.startsWith("Going to the Home screen.")) {
+            return LANGUAGE_HINDI.equals(language)
+                ? "Home screen पर जा रही हूँ।"
+                : "Home screen par ja rahi hoon.";
+        }
+        if (reply.startsWith("Okay, I won't place the call.")) {
+            return LANGUAGE_HINDI.equals(language)
+                ? "ठीक है, मैं call नहीं करूँगी।"
+                : "Theek hai, main call nahi karungi.";
+        }
+        if (reply.startsWith("Should I call ")) {
+            String contact = reply.substring("Should I call ".length())
+                .replaceFirst("\\? Say yes to call or no to cancel\\.$", "");
+            return LANGUAGE_HINDI.equals(language)
+                ? "क्या मैं " + contact
+                    + " को call करूँ? Call के लिए हाँ कहें, रद्द करने के लिए नहीं।"
+                : "Kya main " + contact
+                    + " ko call karun? Call ke liye haan, cancel ke liye nahi boliye.";
+        }
+        if (reply.startsWith("I've prepared your message")) {
+            return LANGUAGE_HINDI.equals(language)
+                ? "Message तैयार है। भेजने से पहले उसे messaging app में review करें।"
+                : "Message ready hai. Bhejne se pehle messaging app mein review karein.";
         }
         if (reply.startsWith("Choose a time in the Clock app")) {
             return LANGUAGE_HINDI.equals(language)
@@ -2904,10 +4045,26 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
                 ? "Contact मिल गया। Dialer खोलने से पहले कृपया dialog में पुष्टि करें।"
                 : "Contact mil gaya. Dialer kholne se pehle dialog mein confirm karein.";
         }
-        if (reply.startsWith("I've prepared your message")) {
+        if (reply.startsWith("I found ")
+                && reply.endsWith("The number is shown on screen.")) {
+            String name = reply.substring(
+                "I found ".length(),
+                reply.length() - "The number is shown on screen.".length()
+            ).trim();
             return LANGUAGE_HINDI.equals(language)
-                ? "Message तैयार है। भेजने से पहले उसे review और confirm करें।"
-                : "Message ready hai. Bhejne se pehle review aur confirm karein.";
+                ? name + " contact मिला। Number screen पर दिख रहा है।"
+                : name + " contact mil gaya. Number screen par hai.";
+        }
+        if (reply.startsWith("I found these matching contacts: ")) {
+            String names = reply.substring(
+                "I found these matching contacts: ".length(),
+                reply.length() - ". Choose the right one on screen.".length()
+            );
+            return LANGUAGE_HINDI.equals(language)
+                ? "ये contacts मिले: " + names
+                    + "। सही contact screen पर चुनें।"
+                : "Yeh contacts mile: " + names
+                    + ". Sahi contact screen par chunein.";
         }
         if (reply.startsWith("I found ") && reply.endsWith(
                 " matching contacts. Their details are shown on screen.")) {
@@ -2976,7 +4133,10 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         try {
             JSONArray savedMessages = new JSONArray(serialized);
             ArrayList<ConversationMessage> restored = new ArrayList<>();
-            int first = Math.max(0, savedMessages.length() - MAX_CONTEXT_MESSAGES);
+            int first = Math.max(
+                0,
+                savedMessages.length() - MAX_STORED_MESSAGES
+            );
             for (int i = first; i < savedMessages.length(); i++) {
                 JSONObject savedMessage = savedMessages.getJSONObject(i);
                 String role = savedMessage.optString("role");
@@ -3027,13 +4187,22 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     }
 
     private void speakReply(String reply) {
+        if (!getSharedPreferences(VOICE_PREFERENCES, MODE_PRIVATE)
+                .getBoolean(VOICE_REPLIES_KEY, true)) {
+            updateStatus("Ready");
+            performPendingNavigation();
+            scheduleNextListening();
+            return;
+        }
         if (alexVoice == null || !textToSpeechInitialized) {
             updateStatus("Ready");
+            performPendingNavigation();
             scheduleNextListening();
             return;
         }
         if (!configureTtsLanguage(currentResponseLanguage)) {
             updateStatus("Error");
+            performPendingNavigation();
             scheduleNextListening();
             return;
         }
@@ -3053,6 +4222,7 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         if (speechResult == TextToSpeech.ERROR) {
             activeUtteranceId = null;
             updateStatus("Error");
+            performPendingNavigation();
             scheduleNextListening();
         }
     }
@@ -3061,6 +4231,7 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         activeUtteranceId = null;
         setVoiceAudioLevel(0f);
         updateStatus("Ready");
+        performPendingNavigation();
         scheduleNextListening();
     }
 
@@ -3068,7 +4239,30 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         activeUtteranceId = null;
         setVoiceAudioLevel(0f);
         updateStatus("Error");
+        performPendingNavigation();
         scheduleNextListening();
+    }
+
+    private void performPendingNavigation() {
+        int action = pendingNavigationAction;
+        pendingNavigationAction = NAVIGATION_NONE;
+        if (action == NAVIGATION_BACK) {
+            onBackPressed();
+            logCommandEvent("ACTION_SUCCESS",
+                PhoneControlParser.CommandKind.GO_BACK, null);
+        } else if (action == NAVIGATION_HOME) {
+            if (moveTaskToBack(true)) {
+                logCommandEvent("ACTION_SUCCESS",
+                    PhoneControlParser.CommandKind.GO_HOME, null);
+            } else {
+                logCommandEvent("ACTION_FAILED",
+                    PhoneControlParser.CommandKind.GO_HOME,
+                    "task could not be moved to background");
+                replyAndSpeak(
+                    "Android could not move Alex to the Home screen."
+                );
+            }
+        }
     }
 
     private float speechAudioLevel(byte[] audio, int audioFormat) {
@@ -3111,6 +4305,13 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
     }
 
     private void scheduleNextListening() {
+        if (pendingManualListeningStart) {
+            pendingManualListeningStart = false;
+            if (activityVisible && !isRecognitionInProgress) {
+                startListening();
+            }
+            return;
+        }
         if (!isAlwaysListeningEnabled() || isFinishing() || isDestroyed()) {
             return;
         }
@@ -3137,7 +4338,7 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             fromUser ? "user" : "assistant",
             text
         ));
-        while (conversation.size() > MAX_CONTEXT_MESSAGES) {
+        while (conversation.size() > MAX_STORED_MESSAGES) {
             conversation.remove(0);
         }
 
@@ -3290,6 +4491,18 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
             } else {
                 replyAndSpeak("Camera permission was denied, so I couldn't control the flashlight.");
             }
+        } else if (requestCode == CALL_PHONE_PERMISSION_REQUEST) {
+            String number = pendingConfirmedCallNumber;
+            String name = pendingConfirmedCallName;
+            pendingConfirmedCallNumber = null;
+            pendingConfirmedCallName = null;
+            if (granted && number != null) {
+                placeConfirmedCall(number, name == null ? number : name);
+            } else if (!granted) {
+                replyAndSpeak(
+                    "Phone permission was denied. I did not place the call."
+                );
+            }
         } else if (requestCode == WAKE_WORD_RECORD_AUDIO_REQUEST) {
            if (granted) {
                requestWakeWordPermissionsAndStart();
@@ -3424,6 +4637,28 @@ public class MainActivity extends Activity implements WakeWordService.WakeListen
         ContactMatch(String name, String number) {
             this.name = name;
             this.number = number;
+        }
+    }
+
+    private static final class ContactRecord {
+        final String name;
+        final Set<String> nicknames = new LinkedHashSet<>();
+        final Set<String> numbers = new LinkedHashSet<>();
+
+        ContactRecord(String name) {
+            this.name = name;
+        }
+    }
+
+    private static final class AppMatch {
+        final ResolveInfo resolveInfo;
+        final String label;
+        final int score;
+
+        AppMatch(ResolveInfo resolveInfo, String label, int score) {
+            this.resolveInfo = resolveInfo;
+            this.label = label;
+            this.score = score;
         }
     }
 

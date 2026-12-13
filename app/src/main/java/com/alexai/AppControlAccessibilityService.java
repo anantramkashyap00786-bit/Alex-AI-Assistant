@@ -178,6 +178,14 @@ public final class AppControlAccessibilityService extends AccessibilityService {
     }
 
     public static Result goBack() {
+        return performGlobalNavigation(GLOBAL_ACTION_BACK, "Back");
+    }
+
+    public static Result goHome() {
+        return performGlobalNavigation(GLOBAL_ACTION_HOME, "Home");
+    }
+
+    private static Result performGlobalNavigation(int action, String label) {
         AppControlAccessibilityService service = activeService.get();
         if (service == null) {
             return failure("App control is not connected.");
@@ -191,9 +199,9 @@ public final class AppControlAccessibilityService extends AccessibilityService {
         if (!activePackage.equals(service.getActivePackageName())) {
             return failure("The foreground app changed. Nothing was changed.");
         }
-        return service.performGlobalAction(GLOBAL_ACTION_BACK)
-            ? success("Went back.")
-            : failure("The current app did not accept the Back action.");
+        return service.performGlobalAction(action)
+            ? success("Went to the " + label + " screen.")
+            : failure("Android did not accept the " + label + " action.");
     }
 
     @Override

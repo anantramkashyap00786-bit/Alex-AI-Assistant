@@ -22,6 +22,8 @@ import android.util.Log;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import androidx.annotation.RequiresApi;
 
 import com.k2fsa.sherpa.onnx.FeatureConfig;
@@ -52,6 +54,8 @@ public final class WakeWordService extends Service {
     private static final String MODEL_PATH_KEY = "model_path";
     private static final String AI_MODE_PREFERENCES = "assistant_ai_mode";
     private static final String ALWAYS_LISTENING_KEY = "always_listening";
+    private static final String VOICE_PREFERENCES = "assistant_voice";
+    private static final String VOICE_REPLIES_KEY = "voice_replies_enabled";
     private static final String CHANNEL_LISTENING = "alex_wake_word_listening";
     private static final String CHANNEL_ALERTS = "alex_wake_word_alerts";
     private static final int LISTENING_NOTIFICATION_ID = 41;
@@ -75,6 +79,7 @@ public final class WakeWordService extends Service {
     private volatile boolean listening;
     private volatile AudioRecord audioRecord;
     private SpeechRecognizer commandRecognizer;
+    private TextToSpeech wakeGreetingVoice;
 
     public static boolean isRunning() {
         return running;
@@ -280,7 +285,7 @@ public final class WakeWordService extends Service {
             return START_NOT_STICKY;
         }
         if (running) {
-            return START_STICKY;
+            return START_NOT_STICKY;
         }
         String modelPath = intent == null
             ? getSavedModelPath()
@@ -317,7 +322,7 @@ public final class WakeWordService extends Service {
             stopForeground(true);
             stopSelf(startId);
         }
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     private String getSavedModelPath() {
@@ -415,11 +420,60 @@ public final class WakeWordService extends Service {
             }
         }
         if (continueWithCommandRecognition) {
-            MAIN_HANDLER.post(this::startOnDeviceCommandRecognition);
+            MAIN_HANDLER.post(this::speakWakeGreetingThenListen);
         } else {
             running = false;
             stopSelf();
         }
+    }
+
+    private void speakWakeGreetingThenListen() {
+        boolean voiceRepliesEnabled = getSharedPreferences(
+            VOICE_PREFERENCES,
+            MODE_PRIVATE
+        ).getBoolean(VOICE_REPLIES_KEY, true);
+        if (!voiceRepliesEnabled) {
+            startOnDeviceCommandRecognition();
+            return;
+        }
+
+        wakeGreetingVoice = new TextToSpeech(this, status -> {
+            if (status != TextToSpeech.SUCCESS || wakeGreetingVoice == null) {
+                startOnDeviceCommandRecognition();
+                return;
+            }
+            wakeGreetingVoice.setLanguage(Locale.US);
+            wakeGreetingVoice.setOnUtteranceProgressListener(
+                new UtteranceProgressListener() {
+                    @Override
+                    public void onStart(String utteranceId) {
+                    }
+
+                    @Override
+                    public void onDone(String utteranceId) {
+                        MAIN_HANDLER.post(
+                            WakeWordService.this::startOnDeviceCommandRecognition
+                        );
+                    }
+
+                    @Override
+                    public void onError(String utteranceId) {
+                        MAIN_HANDLER.post(
+                            WakeWordService.this::startOnDeviceCommandRecognition
+                        );
+                    }
+                }
+            );
+            int result = wakeGreetingVoice.speak(
+                "Hello Boss, how may I help you?",
+                TextToSpeech.QUEUE_FLUSH,
+                null,
+                "alex_wake_greeting"
+            );
+            if (result == TextToSpeech.ERROR) {
+                startOnDeviceCommandRecognition();
+            }
+        });
     }
 
     private KeywordSpotterConfig createSpotterConfig(File directory) {
@@ -480,7 +534,7 @@ public final class WakeWordService extends Service {
             while (spotter.isReady(stream)) {
                 spotter.decode(stream);
                 String keyword = spotter.getResult(stream).getKeyword();
-                if (isAlexWakeWord(keyword)) {
+                if (PhoneControlParser.isAlexWakeWord(keyword)) {
                     spotter.reset(stream);
                     listening = false;
                     WakeListener listener = wakeListener.get();
@@ -735,17 +789,6 @@ public final class WakeWordService extends Service {
         stopSelf();
     }
 
-    private boolean isAlexWakeWord(String keyword) {
-        if (keyword == null) {
-            return false;
-        }
-        String normalized = keyword.replaceAll("[^A-Za-z]", "")
-            .toUpperCase(java.util.Locale.ROOT);
-        return "ALEX".equals(normalized)
-            || "HEYALEX".equals(normalized)
-            || "HELLOALEX".equals(normalized);
-    }
-
     private void notifyWakeListener(String keyword) {
         WakeListener listener = wakeListener.get();
         if (listener != null) {
@@ -765,7 +808,7 @@ public final class WakeWordService extends Service {
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Alex wake-word listening is on")
             .setContentText(
-                "On-device only. Say “Alex” or “Hey Alex”. Audio is not saved."
+                "On-device only. Say “Hello Alex”. Audio is not saved."
             )
             .setContentIntent(openPendingIntent)
             .setOngoing(true)
@@ -790,7 +833,7 @@ public final class WakeWordService extends Service {
         }
         String phrase = "HEY ALEX".equalsIgnoreCase(keyword)
             ? "Hey Alex"
-            : "Alex";
+            : "Hello Alex";
         Notification notification = createNotificationBuilder(CHANNEL_ALERTS)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(phrase + " detected on device")
@@ -860,6 +903,11 @@ public final class WakeWordService extends Service {
         commandRecognizer = null;
         if (recognizer != null) {
             recognizer.destroy();
+        }
+        if (wakeGreetingVoice != null) {
+            wakeGreetingVoice.stop();
+            wakeGreetingVoice.shutdown();
+            wakeGreetingVoice = null;
         }
         AudioRecord recorder = audioRecord;
         if (recorder != null) {

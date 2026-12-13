@@ -4,7 +4,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.pm.ApplicationInfo;
 import android.net.Uri;
+import android.provider.AlarmClock;
+import android.provider.CalendarContract;
+import android.provider.Settings;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -61,6 +65,7 @@ final class AppAccessPolicy {
         Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             "com.whatsapp",
             "com.google.android.youtube",
+            "com.instagram.android",
             "com.android.chrome",
             "com.google.android.googlequicksearchbox",
             "com.android.vending",
@@ -105,6 +110,20 @@ final class AppAccessPolicy {
             "navi",
             "money",
             "finance",
+            "financial",
+            "credit",
+            "loan",
+            "invest",
+            "investment",
+            "trading",
+            "brokerage",
+            "stock",
+            "securities",
+            "crypto",
+            "cryptocurrency",
+            "transaction",
+            "transactions",
+            "remittance",
             "भुगतान",
             "यूपीआई",
             "बैंक",
@@ -159,16 +178,26 @@ final class AppAccessPolicy {
             : Decision.UNCERTAIN;
     }
 
+    static Decision classifyVoiceLaunchTarget(String packageName, String appLabel) {
+        Decision decision = classify(packageName, appLabel);
+        return decision == Decision.UNCERTAIN
+            ? Decision.ALLOWED
+            : decision;
+    }
+
     static Decision classifyPackage(Context context, String packageName) {
         if (context == null || packageName == null || packageName.trim().isEmpty()) {
             return Decision.UNCERTAIN;
         }
         PackageManager packageManager = context.getPackageManager();
         try {
-            CharSequence label = packageManager.getApplicationLabel(
-                packageManager.getApplicationInfo(packageName, 0)
+            ApplicationInfo application =
+                packageManager.getApplicationInfo(packageName, 0);
+            CharSequence label = packageManager.getApplicationLabel(application);
+            return classifyVoiceLaunchTarget(
+                packageName,
+                label == null ? "" : label.toString()
             );
-            return classify(packageName, label == null ? "" : label.toString());
         } catch (PackageManager.NameNotFoundException exception) {
             return PAYMENT_PACKAGES.contains(normalizePackage(packageName))
                 ? Decision.PAYMENT_APP
@@ -184,12 +213,16 @@ final class AppAccessPolicy {
         if (uriDecision != Decision.ALLOWED) {
             return uriDecision;
         }
+        if (isSafeSystemIntent(intent)) {
+            return Decision.ALLOWED;
+        }
         if (intent.getComponent() != null) {
             return classifyPackage(
                 context,
                 intent.getComponent().getPackageName()
             );
         }
+
         if (intent.getPackage() != null) {
             return classifyPackage(context, intent.getPackage());
         }
@@ -209,6 +242,46 @@ final class AppAccessPolicy {
         );
     }
 
+    private static boolean isSafeSystemIntent(Intent intent) {
+        String action = intent.getAction();
+        if (Settings.ACTION_SETTINGS.equals(action)
+                || Settings.ACTION_WIFI_SETTINGS.equals(action)
+                || Settings.ACTION_BLUETOOTH_SETTINGS.equals(action)
+                || Settings.ACTION_LOCATION_SOURCE_SETTINGS.equals(action)
+                || Settings.ACTION_SOUND_SETTINGS.equals(action)
+                || Settings.ACTION_DISPLAY_SETTINGS.equals(action)
+                || Settings.ACTION_BATTERY_SAVER_SETTINGS.equals(action)
+                || Settings.ACTION_APPLICATION_SETTINGS.equals(action)
+                || Settings.ACTION_ACCESSIBILITY_SETTINGS.equals(action)
+                || Settings.ACTION_DATE_SETTINGS.equals(action)
+                || AlarmClock.ACTION_SHOW_ALARMS.equals(action)
+                || AlarmClock.ACTION_SET_ALARM.equals(action)) {
+            return true;
+        }
+        if (Intent.ACTION_MAIN.equals(action)
+                && (intent.hasCategory(Intent.CATEGORY_APP_CALENDAR)
+                    || intent.hasCategory(Intent.CATEGORY_HOME)
+                    || intent.hasCategory(Intent.CATEGORY_APP_MESSAGING))) {
+            return true;
+        }
+        if (Intent.ACTION_DIAL.equals(action)) {
+            return true;
+        }
+        if (Intent.ACTION_SENDTO.equals(action)
+                && intent.getData() != null
+                && "smsto".equals(intent.getData().getScheme())) {
+            return true;
+        }
+        if (Intent.ACTION_INSERT.equals(action)
+                && CalendarContract.Events.CONTENT_URI.equals(intent.getData())) {
+            return true;
+        }
+        Uri data = intent.getData();
+        return data != null
+            && ("geo".equals(data.getScheme())
+                || "google.navigation".equals(data.getScheme()));
+    }
+
     static boolean isPaymentTarget(String value) {
         return containsPaymentTerm(normalize(value));
     }
@@ -221,14 +294,19 @@ final class AppAccessPolicy {
         }
         return containsAny(normalized,
             "kholo", "khol do", "chalao", "chala do",
-            "wifi settings", "wi-fi settings", "bluetooth settings",
-            "location settings", "sound settings",
+            "wifi", "wi-fi", "bluetooth", "location settings",
+            "display settings", "sound settings", "battery settings",
+            "app settings", "accessibility settings", "date settings",
             "calendar event", "create event", "add event",
+            "calendar mein event",
+            "event banao", "schedule", "alarm", "open maps", "google maps",
+            "nearest", "nearby", "near me", "navigation",
             "navigate to", "directions to", "search web", "google search",
             "search for", "play music", "music chalao", "set alarm",
             "alarm laga", "open phone", "open dialer", "open contacts",
             "open messages", "open gallery", "open camera",
-            "call ", "dial ", "send message", "send it", "send that",
+            "call ", "dial ", "phone lagao", "phone karo", "ko phone",
+            "send message", "send it", "send that",
             "send this", "text ", "sms ", "read the screen",
             "read screen", "what is on screen", "scroll down", "scroll up",
             "go back", " type "

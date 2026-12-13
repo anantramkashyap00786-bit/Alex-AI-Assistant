@@ -44,6 +44,38 @@ public final class AppAccessPolicyTest {
     }
 
     @Test
+    public void voiceLaunchRequiresAVerifiedNonFinancialApp() {
+        assertEquals(
+            AppAccessPolicy.Decision.ALLOWED,
+            AppAccessPolicy.classifyVoiceLaunchTarget(
+                "com.instagram.android",
+                "Instagram"
+            )
+        );
+        assertEquals(
+            AppAccessPolicy.Decision.PAYMENT_APP,
+            AppAccessPolicy.classifyVoiceLaunchTarget(
+                "com.example.wallet",
+                "Notes"
+            )
+        );
+        assertEquals(
+            AppAccessPolicy.Decision.PAYMENT_APP,
+            AppAccessPolicy.classifyVoiceLaunchTarget(
+                "com.example.app",
+                "Finance"
+            )
+        );
+        assertEquals(
+            AppAccessPolicy.Decision.ALLOWED,
+            AppAccessPolicy.classifyVoiceLaunchTarget(
+                "com.example.unknown",
+                "Example"
+            )
+        );
+    }
+
+    @Test
     public void recognizesSensitiveVisibleActions() {
         assertTrue(AppAccessPolicy.isSensitiveActionLabel("Send"));
         assertTrue(AppAccessPolicy.isSensitiveActionLabel("Pay now"));

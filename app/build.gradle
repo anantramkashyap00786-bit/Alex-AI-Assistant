@@ -4,10 +4,9 @@ plugins {
     id 'com.google.gms.google-services'
 }
 
-def alexAiBackendUrl = providers.gradleProperty('alexAiBackendUrl').orElse('').get()
-def alexAiFirebaseApiKey = providers.gradleProperty('alexAiFirebaseApiKey').orElse('').get()
-def alexAiFirebaseAppId = providers.gradleProperty('alexAiFirebaseAppId').orElse('').get()
-def alexAiFirebaseProjectId = providers.gradleProperty('alexAiFirebaseProjectId').orElse('').get()
+def alexAiBackendUrl = providers.gradleProperty('alexAiBackendUrl')
+    .orElse('https://alex-ai-gemini-backend.anantramkashyap00786.workers.dev/v1/chat')
+    .get()
 
 android {
     namespace 'com.alexai'
@@ -19,18 +18,16 @@ android {
 
     defaultConfig {
         applicationId 'com.alexai'
-        minSdk 24
+        minSdk 26
         targetSdk 35
         versionCode 1
         versionName '1.0'
         buildConfigField 'String', 'ALEX_AI_BACKEND_URL',
             groovy.json.JsonOutput.toJson(alexAiBackendUrl)
-        buildConfigField 'String', 'ALEX_AI_FIREBASE_API_KEY',
-            groovy.json.JsonOutput.toJson(alexAiFirebaseApiKey)
-        buildConfigField 'String', 'ALEX_AI_FIREBASE_APP_ID',
-            groovy.json.JsonOutput.toJson(alexAiFirebaseAppId)
-        buildConfigField 'String', 'ALEX_AI_FIREBASE_PROJECT_ID',
-            groovy.json.JsonOutput.toJson(alexAiFirebaseProjectId)
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
     }
 
     compileOptions {
@@ -42,6 +39,7 @@ android {
 dependencies {
     implementation platform('com.google.firebase:firebase-bom:35.2.0')
     implementation 'com.google.firebase:firebase-auth'
+    implementation 'com.google.mlkit:genai-prompt:1.0.0'
     implementation 'com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.5'
     implementation 'org.apache.commons:commons-compress:1.27.1'
     testImplementation 'junit:junit:4.13.2'

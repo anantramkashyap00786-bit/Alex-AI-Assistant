@@ -1,26 +1,18 @@
-# Alex.ai online AI configuration
+# Alex.ai online Gemini configuration
 
-Alex.ai now uses only the configured HTTPS Worker backend. It does not bundle,
-download, import, or load an offline AI model.
+Alex.ai chat uses the HTTPS Cloudflare Worker and Gemini only. Chat requires
+validated internet access; there is no offline-AI fallback. Firebase anonymous
+authentication provides the bearer token used by the Worker. Firebase client
+configuration is read from `app/google-services.json` through the Google
+Services Gradle plugin.
 
-## Required Android build property
+The configured backend endpoint defaults to:
 
-Set the deployed Worker chat endpoint in the user-level Gradle properties file,
-not in source code or an APK:
+`https://alex-ai-gemini-backend.anantramkashyap00786.workers.dev/v1/chat`
 
-`alexAiBackendUrl=https://alex-ai-gemini-backend.anantramkashyap00786.workers.dev/v1/chat`
-
-Do not guess a Worker hostname. The endpoint must be the exact HTTPS URL printed
-by `wrangler deploy`. Firebase client values must match `app/google-services.json`.
-
-```properties
-alexAiBackendUrl=https://alex-ai-gemini-backend.anantramkashyap00786.workers.dev/v1/chat
-alexAiFirebaseApiKey=FIREBASE_ANDROID_current_key
-alexAiFirebaseAppId=FIREBASE_mobilesdk_app_id
-alexAiFirebaseProjectId=FIREBASE_project_id
-```
-
-## Worker secrets
+To override it for another deployment, set `alexAiBackendUrl` in your
+user-level Gradle properties file. Do not put Gemini provider credentials in
+the app, Gradle properties, logs, or APK.
 
 The Worker keeps provider credentials in Cloudflare secret storage:
 
@@ -30,9 +22,6 @@ npx wrangler@latest secret put GEMINI_API_KEY --config backend/wrangler.toml
 npx wrangler@latest deploy --config backend/wrangler.toml
 ```
 
-Never add Gemini API keys to source, Gradle properties, logs, chat, or the APK.
-
-## Current checkout status
-
-The deployed HTTPS Worker URL is configured from the verified Cloudflare account
-and Worker deployment. Firebase client properties match `app/google-services.json`.
+Enable anonymous sign-in in Firebase Authentication for project `alexai-c5789`.
+The Worker validates Firebase ID tokens and requires the Firebase project ID
+and Gemini API key to be configured as Worker secrets.
